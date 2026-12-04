@@ -3,11 +3,7 @@
 <img src="icon.png" width="96" alt="米系穿戴桥接·飞跃版">
 
 **Miband-OPlusBridge-Fly** 是 [Miband-OPlusBridge](https://github.com/MiaM1ku/Miband-OPlusBridge) 的独立分支，包名为
-`io.github.zhushao233.mibandoplusbridge.fly`，可与原版同时安装。
-
-> [!CAUTION]
-> 本项目已独立维护，不再跟随原仓库发布。新功能、问题修复和后续版本只在本仓库更新。
-> 安装本版本后需要重新导入绑定：新旧包名的数据目录彼此隔离。
+`io.github.zhushao233.mibandoplusbridge.fly`。
 
 把小米运动健康能用 **SPP** 连上的手环接到 ColorOS **设备空间** 和 **OPPO 健康**。
 
@@ -53,17 +49,19 @@
   增量转写、对话历史、手环端闹钟/音乐/查找手机等指令。
 - **工程整理**：包名与源码目录迁移、构建脚本和兼容性清单同步、README 与许可说明重写。
 
-## 与旧版共存
+## 与旧版的关系
 
 | 项目 | 旧版 | 本版本 |
 | --- | --- | --- |
-| 包名 | `io.github.zhushao233.mibandoplusbridge` | `io.github.zhushao233.mibandoplusbridge.fly` |
+| 包名 | `io.github.miam1ku.mibandoplusbridge` | `io.github.zhushao233.mibandoplusbridge.fly` |
 | 应用名 | 米系穿戴桥接 | 米系穿戴桥接·飞跃版 |
 | 数据 | 旧包独立保存 | 新包独立保存，需要重新导入绑定 |
 
-两个版本可以同时安装，但同一时间只应启用其中一个模块实例，避免重复接管宿主。
-切换到本版本后，请在 LSPosed 中启用「米系穿戴桥接·飞跃版」，并在应用内重新执行
-「检查 Root → 导入绑定 → 添加到健康」。
+两个包名不同，技术上可以同时安装，但同一时间通常只能有一个模块实例运行。
+请只保留一个版本，避免重复接管宿主、通知和健康写入。
+
+从旧版切换到本版本时，请先卸载旧版（或在 LSPosed 中停用旧模块），
+再启用「米系穿戴桥接·飞跃版」，并在应用内重新执行「检查 Root → 导入绑定 → 添加到健康」。
 
 ## 安装
 
