@@ -4,10 +4,36 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M54,30c-7.7,0 -14,6.3 -14,14v20c0,7.7 6.3,14 14,14s14,-6.3 14,-14V44c0,-7.7 -6.3,-14 -14,-14zM54,36c4.4,0 8,3.6 8,8v20c0,4.4 -3.6,8 -8,8s-8,-3.6 -8,-8V44c0,-4.4 3.6,-8 8,-8z"/>
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M48,50h12v8h-12z"/>
+    <group
+        android:scaleX="0.72"
+        android:scaleY="0.72"
+        android:pivotX="54"
+        android:pivotY="54">
+        <!-- F stem -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M37,28 A9,9 0 0 1 46,37 V75 A9,9 0 0 1 37,84 A9,9 0 0 1 28,75 V37 A9,9 0 0 1 37,28 Z" />
+        <!-- F top arm -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M41,28 H81 A7,7 0 0 1 88,35 A7,7 0 0 1 81,42 H41 A7,7 0 0 1 34,35 A7,7 0 0 1 41,28 Z" />
+        <!-- F lower tail -->
+        <path
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="14"
+            android:strokeLineCap="round"
+            android:pathData="M37,78 L22,89" />
+        <!-- band window cut out of the stem -->
+        <path
+            android:fillColor="@color/ic_launcher_background"
+            android:pathData="M37,40 A5,5 0 0 1 42,45 V71 A5,5 0 0 1 37,76 A5,5 0 0 1 32,71 V45 A5,5 0 0 1 37,40 Z" />
+        <!-- F middle arm, crossing the band window as the screen bar -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M41,52 H73 A7,7 0 0 1 80,59 A7,7 0 0 1 73,66 H41 A7,7 0 0 1 34,59 A7,7 0 0 1 41,52 Z" />
+        <!-- heart notch at the end of the middle arm -->
+        <path
+            android:fillColor="@color/ic_launcher_background"
+            android:pathData="M67,59 C70,55 74,53 75,55 C77,57 74,59 73,59 C74,59 77,61 75,63 C74,65 70,63 67,59 Z" />
+    </group>
 </vector>

@@ -8,6 +8,7 @@
     <color name="band_art_body">#EEF0F4</color>
     <color name="band_art_screen">#9A9AA1</color>
     <color name="primary">#4D7DF3</color>
+    <color name="ic_launcher_background">#0F766E</color>
     <color name="on_primary">#FFFFFF</color>
     <color name="primary_container">#E9EFFF</color>
     <color name="on_primary_container">#0F2A66</color>

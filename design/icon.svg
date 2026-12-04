@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 108 108">
+  <rect width="108" height="108" fill="#0F766E"/>
+
+  <!-- F stem -->
+  <rect x="28" y="28" width="18" height="56" rx="9" fill="#FFFFFF"/>
+  <!-- F top arm -->
+  <rect x="34" y="28" width="54" height="14" rx="7" fill="#FFFFFF"/>
+  <!-- F lower tail -->
+  <path d="M37 78 L22 89" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round"/>
+
+  <!-- band window cut out of the stem -->
+  <rect x="32" y="40" width="10" height="36" rx="5" fill="#0F766E"/>
+
+  <!-- F middle arm, crossing the band window as the screen bar -->
+  <rect x="34" y="52" width="46" height="14" rx="7" fill="#FFFFFF"/>
+
+  <!-- heart notch at the end of the middle arm -->
+  <path d="M67 59 C70 55 74 53 75 55 C77 57 74 59 73 59 C74 59 77 61 75 63 C74 65 70 63 67 59 Z" fill="#0F766E"/>
+</svg>
