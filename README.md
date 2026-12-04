@@ -23,6 +23,21 @@
 - **界面**：ColorOS 17「凝光视效」底栏与模糊顶栏、大标题随滚动折叠、越界回弹；
   可在 Miuix / Material 主题间切换，跟随系统深色模式。
 
+## 安装
+
+1. 安装支持 libxposed API 102 的框架（Zygisk），例如 [Vector](https://github.com/JingMatrix/Vector)。
+2. 安装本模块 APK，在 LSPosed 中启用，作用域勾选：
+   - `com.heytap.mydevices`（设备空间）
+   - `com.heytap.health`（OPPO 健康）
+   - `com.mi.health`（导入绑定时需要）
+   - `com.coloros.alarmclock`（时钟）
+3. 在 KernelSU 中为「米系穿戴桥接·飞跃版」授权。拿到 root 后，应用会为自身和 OPPO 健康打开
+   ColorOS 的「自启动」与「关联启动」。
+4. 打开应用，依次完成 Root 检查、导入绑定和添加到健康。
+5. 首次安装或更新模块后，若宿主仍加载旧代码，强停「设备空间」和「OPPO 健康」再打开。
+
+系统要求：Android 16（API 36）及以上，ColorOS 16 / 17。
+
 ## 项目来源
 
 本项目的代码来源链如下：
@@ -62,21 +77,6 @@
 
 从旧版切换到本版本时，请先卸载旧版（或在 LSPosed 中停用旧模块），
 再启用「米系穿戴桥接·飞跃版」，并在应用内重新执行「检查 Root → 导入绑定 → 添加到健康」。
-
-## 安装
-
-1. 安装支持 libxposed API 102 的框架（Zygisk），例如 [Vector](https://github.com/JingMatrix/Vector)。
-2. 安装本模块 APK，在 LSPosed 中启用，作用域勾选：
-   - `com.heytap.mydevices`（设备空间）
-   - `com.heytap.health`（OPPO 健康）
-   - `com.mi.health`（导入绑定时需要）
-   - `com.coloros.alarmclock`（时钟）
-3. 在 KernelSU 中为「米系穿戴桥接·飞跃版」授权。拿到 root 后，应用会为自身和 OPPO 健康打开
-   ColorOS 的「自启动」与「关联启动」。
-4. 打开应用，依次完成 Root 检查、导入绑定和添加到健康。
-5. 首次安装或更新模块后，若宿主仍加载旧代码，强停「设备空间」和「OPPO 健康」再打开。
-
-系统要求：Android 16（API 36）及以上，ColorOS 16 / 17。
 
 ## 构建
 
