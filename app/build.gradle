@@ -3,6 +3,25 @@ plugins {
     id 'com.google.protobuf'
 }
 
+def signingPropsFile = rootProject.file('signing.properties')
+def signingProps = new Properties()
+if (signingPropsFile.isFile()) {
+    signingPropsFile.withInputStream { signingProps.load(it) }
+}
+def signingStorePath = System.getenv('OPLUSBAND_KEYSTORE')
+        ?: signingProps.getProperty('storeFile')
+def signingStorePassword = System.getenv('OPLUSBAND_STORE_PASSWORD')
+        ?: signingProps.getProperty('storePassword')
+def signingKeyAlias = System.getenv('OPLUSBAND_KEY_ALIAS')
+        ?: signingProps.getProperty('keyAlias')
+def signingKeyPassword = System.getenv('OPLUSBAND_KEY_PASSWORD')
+        ?: signingProps.getProperty('keyPassword')
+def signingConfigured = [signingStorePath, signingStorePassword,
+                         signingKeyAlias, signingKeyPassword].every {
+    it != null && !it.isBlank()
+}
+def signingStoreFile = signingConfigured ? rootProject.file(signingStorePath) : null
+
 android {
     namespace 'io.github.zhushao233.mibandoplusbridge.fly'
     compileSdk 37
@@ -11,8 +30,8 @@ android {
         applicationId 'io.github.zhushao233.mibandoplusbridge.fly'
         minSdk 36
         targetSdk 36
-        versionCode 138
-        versionName '1.14.0-fly.1'
+        versionCode 139
+        versionName '1.13.9'
         // LSPosed auto hot reload only fires when the installed versionCode changes.
         // For a dev loop: ./gradlew :app:assembleDebug -PhotReloadVersionCode=<higher number>
         if (project.hasProperty('hotReloadVersionCode')) {
@@ -24,23 +43,22 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     buildFeatures { buildConfig true }
-    def keyPath = System.getenv('OPLUSBAND_KEYSTORE')
-    if (keyPath != null) {
+    if (signingConfigured) {
         signingConfigs {
             projectKey {
-                storeFile file(keyPath)
-                storePassword System.getenv('OPLUSBAND_STORE_PASSWORD')
-                keyAlias System.getenv('OPLUSBAND_KEY_ALIAS')
-                keyPassword System.getenv('OPLUSBAND_KEY_PASSWORD')
+                storeFile signingStoreFile
+                storePassword signingStorePassword
+                keyAlias signingKeyAlias
+                keyPassword signingKeyPassword
             }
         }
     }
     buildTypes {
         debug {
-            signingConfig keyPath != null ? signingConfigs.projectKey : null
+            signingConfig signingConfigured ? signingConfigs.projectKey : null
         }
         release {
-            signingConfig keyPath != null ? signingConfigs.projectKey : null
+            signingConfig signingConfigured ? signingConfigs.projectKey : null
             minifyEnabled false
         }
     }
@@ -49,9 +67,9 @@ android {
 tasks.configureEach {
     if (name == 'packageDebug' || name == 'packageRelease') {
         doFirst {
-            ['OPLUSBAND_KEYSTORE', 'OPLUSBAND_STORE_PASSWORD', 'OPLUSBAND_KEY_ALIAS',
-             'OPLUSBAND_KEY_PASSWORD'].each {
-                if (!System.getenv(it)) throw new GradleException("Missing signing environment: ${it}")
+            if (!signingConfigured) {
+                throw new GradleException("Missing signing configuration: set environment variables "
+                        + "or create signing.properties")
             }
         }
     }

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="onboarding_surface">#F5F6F8</color>
+    <color name="onboarding_card">#FFFFFF</color>
+    <color name="onboarding_ink">#121317</color>
+    <color name="onboarding_muted">#6D717A</color>
+    <color name="onboarding_outline">#E3E5EA</color>
+    <color name="onboarding_accent">#4D7DF3</color>
+    <color name="onboarding_error">#B3261E</color>
+
+    <color name="onboarding_light_surface">#F5F6F8</color>
+    <color name="onboarding_light_card">#FFFFFF</color>
+    <color name="onboarding_light_ink">#121317</color>
+    <color name="onboarding_light_muted">#6D717A</color>
+    <color name="onboarding_light_outline">#E3E5EA</color>
+    <color name="onboarding_light_accent">#4D7DF3</color>
+    <color name="onboarding_welcome_backdrop">#FFFFFF</color>
+
+    <style name="Theme.OplusBand.Onboarding" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/onboarding_accent</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorSurface">@color/onboarding_surface</item>
+        <item name="colorSurfaceContainerLow">@color/onboarding_card</item>
+        <item name="colorOnSurface">@color/onboarding_ink</item>
+        <item name="colorOnSurfaceVariant">@color/onboarding_muted</item>
+        <item name="colorOutline">#8A8F98</item>
+        <item name="colorOutlineVariant">@color/onboarding_outline</item>
+        <item name="colorError">@color/onboarding_error</item>
+        <item name="android:colorBackground">@color/onboarding_surface</item>
+        <item name="android:windowBackground">@color/onboarding_surface</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+</resources>

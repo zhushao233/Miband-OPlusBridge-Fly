@@ -48,6 +48,8 @@ public final class Copy {
     public static final String SETTINGS_HELP = "帮助与关于";
     public static final String SETTINGS_GUIDE = "使用说明";
     public static final String SETTINGS_GUIDE_SUMMARY = "首次设置与日常使用";
+    public static final String SETTINGS_ONBOARDING = "欢迎流程";
+    public static final String SETTINGS_ONBOARDING_SUMMARY = "重播首次使用动画与检查";
     public static final String SETTINGS_ABOUT = "关于";
     public static final String ABOUT_COMMUNITY = "社区";
     public static final String TELEGRAM_CHANNEL = "加入 Telegram 频道";

@@ -279,6 +279,7 @@ public final class OwnershipController {
     private static String execute(String fixedCommand, int timeoutSeconds) throws Failure {
         return execute(fixedCommand, timeoutSeconds, MAX_COMMAND_OUTPUT);
     }
+
     private static String execute(String fixedCommand, int timeoutSeconds, int maxOutput) throws Failure {
         Process process = null;
         try {
