@@ -5,35 +5,13 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
     <group
-        android:scaleX="0.72"
-        android:scaleY="0.72"
         android:pivotX="54"
-        android:pivotY="54">
-        <!-- F stem -->
+        android:pivotY="54"
+        android:scaleX="0.88"
+        android:scaleY="0.88">
         <path
-            android:fillColor="#FFFFFF"
-            android:pathData="M37,28 A9,9 0 0 1 46,37 V75 A9,9 0 0 1 37,84 A9,9 0 0 1 28,75 V37 A9,9 0 0 1 37,28 Z" />
-        <!-- F top arm -->
-        <path
-            android:fillColor="#FFFFFF"
-            android:pathData="M41,28 H81 A7,7 0 0 1 88,35 A7,7 0 0 1 81,42 H41 A7,7 0 0 1 34,35 A7,7 0 0 1 41,28 Z" />
-        <!-- F lower tail -->
-        <path
-            android:strokeColor="#FFFFFF"
-            android:strokeWidth="14"
-            android:strokeLineCap="round"
-            android:pathData="M37,78 L22,89" />
-        <!-- band window cut out of the stem -->
-        <path
-            android:fillColor="@color/ic_launcher_background"
-            android:pathData="M37,40 A5,5 0 0 1 42,45 V71 A5,5 0 0 1 37,76 A5,5 0 0 1 32,71 V45 A5,5 0 0 1 37,40 Z" />
-        <!-- F middle arm, crossing the band window as the screen bar -->
-        <path
-            android:fillColor="#FFFFFF"
-            android:pathData="M41,52 H73 A7,7 0 0 1 80,59 A7,7 0 0 1 73,66 H41 A7,7 0 0 1 34,59 A7,7 0 0 1 41,52 Z" />
-        <!-- heart notch at the end of the middle arm -->
-        <path
-            android:fillColor="@color/ic_launcher_background"
-            android:pathData="M67,59 C70,55 74,53 75,55 C77,57 74,59 73,59 C74,59 77,61 75,63 C74,65 70,63 67,59 Z" />
+            android:fillColor="#4D7DF3"
+            android:fillType="evenOdd"
+            android:pathData="M31.969,71.942 Q42.997,62.889 46.084,54.657 Q46.606,53.265 47.635,50.375 Q52.846,35.729 57.788,30.788 Q57.897,30.679 58.012,30.576 Q65.814,23.641 76.080,24.782 Q78.241,25.022 79.600,26.720 Q80.958,28.418 80.718,30.580 Q80.478,32.741 78.780,34.100 Q77.082,35.458 74.920,35.218 Q69.377,34.602 65.110,38.316 Q62.755,40.761 59.808,47.909 Q67.285,46.852 74.139,48.375 Q76.262,48.847 77.429,50.681 Q78.597,52.516 78.125,54.639 Q77.653,56.762 75.819,57.929 Q73.984,59.097 71.861,58.625 Q65.130,57.129 57.273,59.093 Q56.396,59.313 55.561,59.247 Q51.290,69.667 38.631,80.058 Q36.950,81.438 34.786,81.225 Q32.622,81.012 31.242,79.331 Q29.862,77.650 30.075,75.486 Q30.288,73.322 31.969,71.942 Z M58.721,47.539 Q59.759,44.618 56.839,43.579 Q53.918,42.541 52.879,45.461 Q49.804,54.110 46.121,60.441 Q45.341,61.781 45.621,62.840 Q45.901,63.900 47.241,64.679 Q49.921,66.238 51.479,63.559 Q52.774,61.334 53.994,58.858 Q53.642,58.708 53.299,58.502 Q51.434,57.383 50.907,55.273 Q50.379,53.164 51.498,51.299 Q52.617,49.434 54.727,48.907 Q56.641,48.428 58.516,48.110 Q58.619,47.825 58.721,47.539 Z" />
     </group>
 </vector>
