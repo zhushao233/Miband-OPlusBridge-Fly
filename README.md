@@ -153,5 +153,8 @@ git push origin 139-1.15.0-fly.1
 
 ## 反馈
 
+- Telegram 频道（版本发布与通知）：[OplusBridge_Fly_Channel](https://t.me/OplusBridge_Fly_Channel)
+- Telegram 交流群（使用与开发讨论）：[OPlusBridge_Fly](https://t.me/OPlusBridge_Fly)
+
 请在本仓库的 [Issues](https://github.com/zhushao233/Miband-OPlusBridge-Fly/issues) 反馈问题，
 并注明手环型号、ColorOS 版本、模块版本和复现步骤。涉及日志时请先移除个人信息。
