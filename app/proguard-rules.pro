@@ -7,3 +7,8 @@
 # BouncyCastle is used through its low-level cipher API only; keep its crypto core.
 -keep class org.bouncycastle.crypto.** { *; }
 -dontwarn org.bouncycastle.**
+
+# Protobuf lite resolves message fields by the names embedded in MessageInfo.
+-keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite {
+    <fields>;
+}
