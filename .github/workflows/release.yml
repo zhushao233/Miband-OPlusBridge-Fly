@@ -51,7 +51,8 @@ jobs:
           OPLUSBAND_KEYSTORE: ${{ runner.temp }}/release.jks
         run: |
           chmod +x ./gradlew
-          ./gradlew --no-daemon :app:testDebugUnitTest :coui:testDebugUnitTest :app:assembleRelease
+          ./gradlew --no-daemon :app:testDebugUnitTest :coui:testDebugUnitTest \
+            :app:assembleDebug :app:assembleRelease
       - name: Release notes from tag
         run: |
           set -euo pipefail
@@ -69,4 +70,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           body_path: release-notes.md
-          files: app/build/outputs/apk/release/app-release.apk
+          files: |
+            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/apk/debug/app-debug.apk
