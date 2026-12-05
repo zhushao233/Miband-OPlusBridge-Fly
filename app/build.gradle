@@ -34,8 +34,8 @@ android {
         applicationId 'io.github.zhushao233.mibandoplusbridge.fly'
         minSdk 36
         targetSdk 36
-        versionCode 140
-        versionName '1.14.1'
+        versionCode 141
+        versionName '1.14.6'
         buildConfigField 'long', 'BETA_EXPIRES_AT_MS', "${betaExpiresAtMs}L"
         // LSPosed auto hot reload only fires when the installed versionCode changes.
         // For a dev loop: ./gradlew :app:assembleDebug -PhotReloadVersionCode=<higher number>
