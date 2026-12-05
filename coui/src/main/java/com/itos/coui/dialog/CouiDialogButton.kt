@@ -71,6 +71,7 @@ internal fun DialogButton(
     material: Boolean = false,
     colors: CouiDialogActionColors? = null,
     interactionSource: MutableInteractionSource? = null,
+    textSizeSp: Float? = null,
 ) {
     check(!material || Build.VERSION.SDK_INT >= 33) { "按钮材质表面要求 Android 13 或更高版本" }
     val resolvedColors = colors ?: if (style == CouiDialogActionStyle.Secondary) DialogButtonDefaults.secondaryColors(dark, material)
@@ -96,7 +97,9 @@ internal fun DialogButton(
         .couiButtonFeedback(dark, source, enabled, pressFeedback = !material)
         .clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
         .padding(horizontal = CouiDialogDefaults.buttonHorizontalPadding, vertical = 4.dp), contentAlignment = Alignment.Center) {
-        DialogText(text = text, kind = DialogTextKind.Button, color = if (enabled) resolvedColors.content else resolvedColors.disabledContent)
+        DialogText(text = text, kind = DialogTextKind.Button,
+            color = if (enabled) resolvedColors.content else resolvedColors.disabledContent,
+            textSizeSp = textSizeSp)
     }
 }
 

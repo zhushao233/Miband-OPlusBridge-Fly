@@ -3,6 +3,8 @@
 local.properties
 *.jks
 *.keystore
+signing.properties
+signing/
 *.apk
 vendor/
 dist/

@@ -38,9 +38,9 @@ internal enum class DialogTextKind(internal val size: Float, internal val family
 /** 保留原生字号与行距算法；可选主题仅提供对应角色的字体族。 */
 @Composable
 internal fun DialogText(modifier: Modifier = Modifier, text: String, kind: DialogTextKind, color: Color,
-    onLineCount: (Int) -> Unit = {}, textAlign: TextAlign? = null) {
+    onLineCount: (Int) -> Unit = {}, textAlign: TextAlign? = null, textSizeSp: Float? = null) {
     val lines = if (kind == DialogTextKind.Message) remember(text) { mutableIntStateOf(1) } else null
-    val style = rememberDialogTextStyle(kind)
+    val style = rememberDialogTextStyle(kind, textSizeSp)
     BasicText(text, modifier.then(if (kind == DialogTextKind.Title) Modifier.semantics { heading() } else Modifier),
         style = style.copy(color = color,
             textAlign = textAlign ?: if ((lines?.intValue ?: 1) > 1) TextAlign.Start else TextAlign.Center),
@@ -53,7 +53,7 @@ internal fun DialogText(modifier: Modifier = Modifier, text: String, kind: Dialo
 }
 
 @Composable
-internal fun rememberDialogTextStyle(kind: DialogTextKind): TextStyle {
+internal fun rememberDialogTextStyle(kind: DialogTextKind, textSizeSp: Float? = null): TextStyle {
     val configuration = LocalConfiguration.current
     val density = LocalDensity.current
     val typography = CouiTheme.typography
@@ -68,8 +68,12 @@ internal fun rememberDialogTextStyle(kind: DialogTextKind): TextStyle {
         // 订阅异步字体结果，使操作布局测量与实际文字绘制同时更新。
         LocalFontFamilyResolver.current.resolve(family, FontWeight(kind.weight), fontSynthesis = FontSynthesis.None).value as Typeface
     } else remember(kind) { Typeface.create(Typeface.create(kind.family, Typeface.NORMAL), kind.weight, false) }
-    return remember(kind, configuration, density, typeface) {
-        val pixels = couiTextSize(kind, configuration) { with(density) { it.sp.toPx() } }
+    return remember(kind, configuration, density, typeface, textSizeSp) {
+        val pixels = if (textSizeSp != null) {
+            with(density) { textSizeSp.sp.toPx() }
+        } else {
+            couiTextSize(kind, configuration) { with(density) { it.sp.toPx() } }
+        }
         couiTextStyle(typeface, kind.weight, pixels, couiLineSpacing(kind, configuration),
             includeFontPadding = true, density = density)
     }

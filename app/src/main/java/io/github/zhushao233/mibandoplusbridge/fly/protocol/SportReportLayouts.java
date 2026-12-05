@@ -7,6 +7,7 @@ final class SportReportLayouts {
 
     static Layout layout(int activity, int version) {
         return switch (activity * 1000 + version) {
+            case 22006 -> A22_V6;
             case 22008 -> A22_V8;
             case 22009 -> A22_V9;
             case 23005 -> withoutLeadingSubSport(A23_V8);
@@ -53,6 +54,34 @@ final class SportReportLayouts {
             this.validityBytes = validityBytes; this.flags = flags; this.fields = fields;
         }
     }
+
+    /**
+     * Band 9 firmware 3.1.35 writes a fixed sport summary: nine extension bytes, then the
+     * sub-sport and the core fields. The core fields have no per-field validity gates; the
+     * trailing extension block is not needed for the OHealth row.
+     */
+    private static final Layout A22_V6 = new Layout(9, new String[0], new Field[] {
+        new Field("subSportType", 2, false, null, null, null),
+        new Field("startTime", 4, false, null, null, null),
+        new Field("endTime", 4, false, null, null, null),
+        new Field("totalDuration", 4, false, null, null, null),
+        new Field("effectiveDuration", 4, false, null, null, null),
+        new Field("totalDistance", 4, false, null, null, null),
+        new Field("totalCalories", 2, false, null, null, null),
+        new Field("activeCalories", 2, false, null, null, null),
+        new Field("avgPace", 4, false, null, null, null),
+        new Field("bestPace", 4, false, null, null, null),
+        new Field("worstPace", 4, false, null, null, null),
+        new Field("avgSpeed", 4, true, null, null, null),
+        new Field("bestSpeed", 4, true, null, null, null),
+        new Field("totalSteps", 4, false, null, null, null),
+        new Field("avgStride", 2, false, null, null, null),
+        new Field("avgCadence", 2, false, null, null, null),
+        new Field("maxCadence", 2, false, null, null, null),
+        new Field("avgHeartRate", 1, false, null, null, null),
+        new Field("maxHeartRate", 1, false, null, null, null),
+        new Field("minHeartRate", 1, false, null, null, null),
+    });
 
     private static final Layout A22_V8 = new Layout(12, new String[] {
         "subSportTypeValid",

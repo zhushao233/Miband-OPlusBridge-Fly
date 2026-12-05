@@ -12,6 +12,8 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import org.json.JSONObject;
 import org.xmlpull.v1.XmlPullParser;
 
@@ -29,9 +31,15 @@ public final class LocalPrefs {
 
     private static final ConcurrentHashMap<String, CacheEntry> CACHE = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Object> FILE_LOCKS = new ConcurrentHashMap<>();
+    private static final ExecutorService APPLY_EXECUTOR = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "local-prefs-apply");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private final File file;
     private volatile JSONObject json;
+    private long writeVersion;
 
     private LocalPrefs(File file, JSONObject json) {
         this.file = file;
@@ -87,7 +95,35 @@ public final class LocalPrefs {
                 JSONObject published = writeJsonSnapshot(file, next);
                 if (published == null) return false;
                 json = published;
+                writeVersion++;
                 return true;
+            }
+        }
+
+        /** Updates the in-memory snapshot now and lets the disk write finish in the background. */
+        public void apply() {
+            final JSONObject snapshot;
+            try {
+                snapshot = new JSONObject(next.toString());
+            } catch (Exception failed) {
+                return;
+            }
+            synchronized (LocalPrefs.this) {
+                long version = ++writeVersion;
+                json = snapshot;
+                if (!file.isFile() && writeJsonSnapshot(file, snapshot) != null) {
+                    return;
+                }
+                if (file.isFile()) {
+                    CACHE.put(cacheKey(file),
+                            new CacheEntry(snapshot, file.lastModified(), file.length()));
+                }
+                APPLY_EXECUTOR.execute(() -> {
+                    synchronized (LocalPrefs.this) {
+                        if (version != writeVersion) return;
+                        writeJsonSnapshot(file, snapshot);
+                    }
+                });
             }
         }
     }

@@ -8,6 +8,10 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
@@ -19,6 +23,7 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <queries>
+        <package android:name="io.github.miam1ku.mibandoplusbridge" />
         <package android:name="com.mi.health" />
         <package android:name="com.heytap.mydevices" />
         <package android:name="com.heytap.health" />
@@ -29,7 +34,7 @@
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
     </queries>
-    <application android:name=".BridgeApplication" android:label="米系穿戴桥接·飞跃版"
+    <application android:name=".BridgeApplication" android:label="米系穿戴桥接"
         android:description="@string/xposed_description" android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
@@ -46,6 +51,8 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
             </intent-filter>
         </activity>
+        <activity android:name=".ui.OnboardingActivity" android:exported="false"
+            android:theme="@style/Theme.OplusBand.Onboarding" />
         <activity android:name=".service.BandTileActivity" android:exported="false"
             android:excludeFromRecents="true" android:noHistory="true"
             android:theme="@style/Theme.OplusBand.Tile" />
@@ -67,7 +74,7 @@
             android:exported="false"
             android:theme="@style/Theme.OplusBand" />
         <service android:name=".service.BandLiveService" android:exported="false"
-            android:foregroundServiceType="connectedDevice" android:stopWithTask="false" />
+            android:foregroundServiceType="connectedDevice|location" android:stopWithTask="false" />
         <service android:name=".service.BandTileService" android:exported="true"
             android:icon="@drawable/ic_qs_band" android:label="手环"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
@@ -112,6 +119,10 @@
             android:grantUriPermissions="false" />
         <provider android:name=".integration.HostNotifyProvider"
             android:authorities="io.github.zhushao233.mibandoplusbridge.fly.notify"
+            android:exported="true" android:directBootAware="false"
+            android:grantUriPermissions="false" />
+        <provider android:name=".integration.ModuleStatusProvider"
+            android:authorities="io.github.zhushao233.mibandoplusbridge.fly.module-status"
             android:exported="true" android:directBootAware="false"
             android:grantUriPermissions="false" />
         <provider android:name=".integration.PhoneAlarmProvider"

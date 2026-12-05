@@ -14,6 +14,7 @@ import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.os.IBinder;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BandStateRepository;
+import io.github.zhushao233.mibandoplusbridge.fly.data.BetaPolicy;
 import io.github.zhushao233.mibandoplusbridge.fly.notify.SleepProtectionSchedule;
 import io.github.zhushao233.mibandoplusbridge.fly.protocol.BandDndCommand;
 import io.github.zhushao233.mibandoplusbridge.fly.protocol.SppDiagnosticClient;
@@ -107,6 +108,8 @@ public final class BandLiveService extends Service {
     private static final int REALTIME_STATS_STOP = 46;
     private WeatherSync weatherSync;
     private HealthReplay healthReplay;
+    private volatile WorkoutLocationRelay workoutLocationRelay;
+    private volatile boolean locationForeground;
     private io.github.zhushao233.mibandoplusbridge.fly.voice.VoiceAssistantController voiceAssistant;
     private final Object alarmLock = new Object();
     private final Object voiceCommandLock = new Object();
@@ -300,14 +303,44 @@ public final class BandLiveService extends Service {
         return live != null && !live.stopRequested;
     }
 
+    public static boolean gpsRelayEnabled(Context context) {
+        return io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs
+                .open(context, FEATURES).getBoolean("gpsRelay", false);
+    }
+
+    public static void setGpsRelayEnabled(Context context, boolean enabled) {
+        io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs
+                .open(context, FEATURES).edit().putBoolean("gpsRelay", enabled).commit();
+        BandLiveService live = instance;
+        if (live == null) return;
+        try {
+            live.coordinator.execute(() -> {
+                WorkoutLocationRelay relay = live.workoutLocationRelay;
+                if (relay != null) relay.setEnabled(enabled);
+                live.setLocationForeground(enabled);
+            });
+        } catch (java.util.concurrent.RejectedExecutionException stopping) { }
+    }
+
+    /** Retries the location foreground type after the user brings the app back in front. */
+    public static void refreshGpsRelayForeground(Context context) {
+        BandLiveService live = instance;
+        if (live == null || !gpsRelayEnabled(context)) return;
+        if (context.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+        live.setLocationForeground(true);
+    }
+
     public static boolean mayWake(Context context) {
         if (context == null || diagnosticPaused) return false;
+        if (BetaPolicy.expired()) return false;
         if (!context.getSystemService(android.os.UserManager.class).isUserUnlocked()) return false;
         if (!new BandStateRepository(context).isRegistered()) return false;
         return new OwnershipController(context).nativeReady();
     }
 
     private static void admit(Context context) {
+        if (BetaPolicy.expired()) throw new IllegalStateException("BETA_EXPIRED");
         if (diagnosticPaused) throw new IllegalStateException("DIAGNOSTIC_ACTIVE");
         if (!context.getSystemService(android.os.UserManager.class).isUserUnlocked()) {
             throw new IllegalStateException("USER_LOCKED");
@@ -419,6 +452,7 @@ public final class BandLiveService extends Service {
         manualSyncRequestedAtMs = android.os.SystemClock.elapsedRealtime();
         manualSyncRequested.set(true);
         syncRequested = true;
+        sendClockSync();
         synchronized (stopLock) {
             retryNow = true;
             stopLock.notifyAll();
@@ -492,6 +526,21 @@ public final class BandLiveService extends Service {
                         "BAND_SETTING failed type=" + command.getType() + " subtype=" + command.getSubtype());
             }
         });
+    }
+
+    /** Sends phone time on the authenticated live queue; a reconnect also sends it after auth. */
+    private void sendClockSync() {
+        var queue = commands;
+        if (queue == null) return;
+        queue.send(io.github.zhushao233.mibandoplusbridge.fly.protocol.BandClockCommand.at(
+                java.time.Instant.now(), java.time.ZoneId.systemDefault(),
+                !io.github.zhushao233.mibandoplusbridge.fly.data.BandDisplaySettings.use12Hour(this)))
+                .whenComplete((ignored, error) -> {
+                    if (error != null) {
+                        io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
+                                "CLOCK_SYNC failed " + error.getClass().getSimpleName());
+                    }
+                });
     }
 
     public static java.util.concurrent.CompletionStage<Void> requestWeather(Context context,
@@ -1381,6 +1430,15 @@ public final class BandLiveService extends Service {
     @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        if (BetaPolicy.expired()) {
+            io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
+                    "BETA_EXPIRED service start");
+            pendingManualSyncAtMs = 0;
+            clearTransientCollectionStatus();
+            requestStop();
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         if (diagnosticPaused || !getSystemService(android.os.UserManager.class).isUserUnlocked()
                 || !new BandStateRepository(this).isRegistered()) {
             pendingManualSyncAtMs = 0;
@@ -1441,6 +1499,8 @@ public final class BandLiveService extends Service {
             stopRequested = true;
             stopLock.notifyAll();
         }
+        WorkoutLocationRelay relay = workoutLocationRelay;
+        if (relay != null) relay.onSessionClosed();
         heldExpiry.stop();
         int dropped = HELD_NOTIFICATIONS.failAll(new IllegalStateException("NOTIFICATION_SESSION_UNAVAILABLE"));
         if (dropped > 0) io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
@@ -1537,6 +1597,10 @@ public final class BandLiveService extends Service {
                             return;
                         }
                         commands = queue;
+                        sendClockSync();
+                        workoutLocationRelay = new WorkoutLocationRelay(
+                                this, queue, coordinator, this::setLocationForeground);
+                        workoutLocationRelay.onSessionConnected(gpsRelayEnabled(this));
                         replayHeld();
                         calls.connected();
                         logFeatures();
@@ -1635,6 +1699,15 @@ public final class BandLiveService extends Service {
                     }, fileId -> coordinator.execute(() -> {
                         if (client == active && !stopRequested && historySync != null) historySync.saved(fileId);
                     }), command -> {
+                        if (command.getType() == 8) {
+                            byte[] raw = command.toByteArray();
+                            io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.trace(
+                                    BandLiveService.this,
+                                    "rx type=8 subtype=" + command.getSubtype()
+                                            + " status=" + command.getStatus()
+                                            + " bytes=" + raw.length
+                                            + " hex=" + hexPrefix(raw, 16));
+                        }
                         if (command.getType() == 2) {
                             io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.trace(BandLiveService.this,
                                     describeSystem(command));
@@ -1697,6 +1770,28 @@ public final class BandLiveService extends Service {
                             noteAlarms(command.getSchedule().getAlarms());
                         }
                         weatherSync.onCommand(command);
+                        if (command.getType() == 8 && command.getSubtype() == 30
+                                && command.hasHealth()
+                                && command.getHealth().hasWorkoutOpenWatch()) {
+                            int sport = command.getHealth().getWorkoutOpenWatch().getSport();
+                            coordinator.execute(() -> {
+                                WorkoutLocationRelay relay = workoutLocationRelay;
+                                if (epoch == sessionEpoch && relay != null) {
+                                    relay.onWorkoutOpen(sport);
+                                }
+                            });
+                        }
+                        if (command.getType() == 8 && command.getSubtype() == 26
+                                && command.hasHealth()
+                                && command.getHealth().hasWorkoutStatusWatch()) {
+                            var workoutStatus = command.getHealth().getWorkoutStatusWatch();
+                            coordinator.execute(() -> {
+                                WorkoutLocationRelay relay = workoutLocationRelay;
+                                if (epoch == sessionEpoch && relay != null) {
+                                    relay.onWorkoutStatus(workoutStatus);
+                                }
+                            });
+                        }
                         if (command.getType() == 8 && command.getSubtype() == 47 && command.hasHealth()
                                 && command.getHealth().hasRealTimeStats()) {
                             int steps = command.getHealth().getRealTimeStats().getSteps();
@@ -1721,6 +1816,9 @@ public final class BandLiveService extends Service {
                     if ("OFFICIAL_PAIRING_REQUIRED".equals(status)) repairBond();
                     show(statusCopy(status));
                 } finally {
+                    WorkoutLocationRelay relay = workoutLocationRelay;
+                    workoutLocationRelay = null;
+                    if (relay != null) relay.onSessionClosed();
                     client = null;
                     commands = null;
                     supervisorBeatMs = android.os.SystemClock.elapsedRealtime();
@@ -2245,6 +2343,13 @@ public final class BandLiveService extends Service {
     }
 
     private void tick() {
+        if (BetaPolicy.expired()) {
+            io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
+                    "BETA_EXPIRED service stop");
+            requestStop();
+            stopSelf();
+            return;
+        }
         if (stopRequested) return;
         var queue = commands;
         long nowElapsed = android.os.SystemClock.elapsedRealtime();
@@ -2988,12 +3093,6 @@ public final class BandLiveService extends Service {
     private static String describeSystem(
             nodomain.freeyourgadget.gadgetbridge.proto.xiaomi.XiaomiProto.Command command) {
         byte[] raw = command.toByteArray();
-        StringBuilder hex = new StringBuilder(Math.min(raw.length, 120) * 2);
-        int shown = Math.min(raw.length, 120);
-        for (int i = 0; i < shown; i++) {
-            hex.append(Character.forDigit((raw[i] >> 4) & 0xf, 16))
-                    .append(Character.forDigit(raw[i] & 0xf, 16));
-        }
         StringBuilder rules = new StringBuilder();
         if (command.hasSystem() && command.getSystem().hasPhoneZenRules()) {
             var list = command.getSystem().getPhoneZenRules().getRuleList();
@@ -3004,7 +3103,17 @@ public final class BandLiveService extends Service {
             }
         }
         return "rx type=2 subtype=" + command.getSubtype() + " status=" + command.getStatus()
-                + " bytes=" + raw.length + rules + " hex=" + hex;
+                + " bytes=" + raw.length + rules + " hex=" + hexPrefix(raw, 120);
+    }
+
+    private static String hexPrefix(byte[] raw, int limit) {
+        int shown = Math.min(raw.length, Math.max(0, limit));
+        StringBuilder hex = new StringBuilder(shown * 2);
+        for (int index = 0; index < shown; index++) {
+            hex.append(Character.forDigit((raw[index] >> 4) & 0xf, 16))
+                    .append(Character.forDigit(raw[index] & 0xf, 16));
+        }
+        return hex.toString();
     }
 
     private void show(String title) {
@@ -3026,7 +3135,29 @@ public final class BandLiveService extends Service {
                                 android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT))
                         .build());
             }
-            startForeground(NOTICE, notice.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+            int types = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
+            if (locationForeground) types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION;
+            try {
+                startForeground(NOTICE, notice.build(), types);
+            } catch (SecurityException | IllegalStateException denied) {
+                if (!locationForeground) throw denied;
+                locationForeground = false;
+                io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
+                        "GPS_RELAY_FGS_DENIED " + denied.getClass().getSimpleName());
+                startForeground(NOTICE, notice.build(),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+            }
+        });
+    }
+
+    private void setLocationForeground(boolean active) {
+        if (locationForeground == active) return;
+        locationForeground = active;
+        io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
+                "GPS_RELAY_FGS_LOCATION " + (active ? "on" : "off"));
+        main.post(() -> {
+            if (stopRequested || locationForeground != active) return;
+            show(noticeState.refreshTitle("手环已连接"));
         });
     }
 
@@ -3122,6 +3253,12 @@ public final class BandLiveService extends Service {
         }
 
         synchronized String invalidateTitleForTaskRemoved(String fallback) {
+            String current = title == null || title.isBlank() ? fallback : title;
+            title = null;
+            return current;
+        }
+
+        synchronized String refreshTitle(String fallback) {
             String current = title == null || title.isBlank() ? fallback : title;
             title = null;
             return current;
@@ -3327,6 +3464,9 @@ public final class BandLiveService extends Service {
 
     @Override public void onDestroy() {
         if (instance == this) instance = null;
+        WorkoutLocationRelay relay = workoutLocationRelay;
+        workoutLocationRelay = null;
+        if (relay != null) relay.onSessionClosed();
         pendingManualSyncAtMs = 0;
         pendingManualSyncRequestId = "";
         manualSyncRequested.set(false);

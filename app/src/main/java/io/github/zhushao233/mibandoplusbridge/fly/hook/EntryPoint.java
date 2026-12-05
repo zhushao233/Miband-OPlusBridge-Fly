@@ -7,9 +7,11 @@ import androidx.annotation.NonNull;
 import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
 import io.github.zhushao233.mibandoplusbridge.fly.HostIdentity;
+import io.github.zhushao233.mibandoplusbridge.fly.data.BetaPolicy;
 import io.github.zhushao233.mibandoplusbridge.fly.hook.xposed.HookRuntime;
 import io.github.zhushao233.mibandoplusbridge.fly.hook.xposed.XC_MethodHook;
 import io.github.zhushao233.mibandoplusbridge.fly.hook.xposed.XposedHelpers;
+import io.github.zhushao233.mibandoplusbridge.fly.service.EnvironmentTargets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -42,6 +44,7 @@ public final class EntryPoint extends XposedModule {
         final String packageName;
         final ClassLoader loader;
         volatile Context context;
+        volatile boolean loadedReported;
 
         Target(String packageName, ClassLoader loader, Context context) {
             this.packageName = packageName;
@@ -105,8 +108,19 @@ public final class EntryPoint extends XposedModule {
     }
 
     private static boolean handled(String pkg) {
-        return HostIdentity.MI_PACKAGE.equals(pkg) || HostIdentity.DEVICES_PACKAGE.equals(pkg)
-                || HEALTH_PACKAGE.equals(pkg) || CLOCK_PACKAGE.equals(pkg);
+        return EnvironmentTargets.isKnown(pkg);
+    }
+
+    private static String processOf(String packageName) {
+        String running = Application.getProcessName();
+        return running == null || running.isBlank() ? packageName : running;
+    }
+
+    private static void reportLoaded(Target target, Context context) {
+        if (target == null || context == null || target.loadedReported) return;
+        target.loadedReported = true;
+        ModuleStatusReporter.loaded(context, target.packageName,
+                processOf(target.packageName));
     }
 
     /**
@@ -114,7 +128,12 @@ public final class EntryPoint extends XposedModule {
      * hooks wait for {@code Application.attach}. After a hot reload the saved context is used directly.
      */
     private void dispatch(Target load) {
+        if (BetaPolicy.expired()) {
+            probe("BETA_EXPIRED pkg=" + load.packageName);
+            return;
+        }
         String process = processName;
+        if (load.context != null) reportLoaded(load, load.context);
         if (HostIdentity.MI_PACKAGE.equals(load.packageName)
                 || HostIdentity.DEVICES_PACKAGE.equals(load.packageName)
                 || CLOCK_PACKAGE.equals(load.packageName)) {
@@ -122,11 +141,16 @@ public final class EntryPoint extends XposedModule {
         }
         if (CLOCK_PACKAGE.equals(load.packageName)) {
             whenAttached(load, app -> {
+                reportLoaded(load, app);
                 try {
                     ClockAlarmHook.install(app, load.loader);
+                    ModuleStatusReporter.initialized(app, load.packageName,
+                            processOf(load.packageName));
                 } catch (Throwable failure) {
                     probe("CLOCK_ALARM_HOOK_SKIPPED "
                             + failure.getClass().getSimpleName());
+                    ModuleStatusReporter.initFailed(app, load.packageName,
+                            processOf(load.packageName), failure.getClass().getSimpleName());
                 }
             });
             return;
@@ -135,7 +159,7 @@ public final class EntryPoint extends XposedModule {
             probe("OHEALTH_PACKAGE_LOADED process=" + process);
             OHealthLoginDebug.install(load.loader);
             if (load.context != null) {
-                installHealth(load.context, load.loader);
+                installHealth(load, load.context, load.loader);
                 return;
             }
             XposedHelpers.findAndHookMethod("com.heytap.health.SportHealthApplication", load.loader,
@@ -144,33 +168,42 @@ public final class EntryPoint extends XposedModule {
                             if (param.hasThrowable()) return;
                             Context context = (Context) param.thisObject;
                             load.context = context;
-                            installHealth(context, load.loader);
+                            installHealth(load, context, load.loader);
                         }
                     });
-            whenAttached(load, app -> installHealth(app, load.loader));
+            whenAttached(load, app -> installHealth(load, app, load.loader));
             return;
         }
         whenAttached(load, context -> {
+            reportLoaded(load, context);
             if (!installed.compareAndSet(false, true)) return;
             probe("ATTACH process=" + process);
             if (HostIdentity.DEVICES_PACKAGE.equals(load.packageName)) {
                 try {
                     MyDevicesHook.install(context, load.loader);
                     probe("DEVICE_CARD_HOOK_INSTALLED");
+                    ModuleStatusReporter.initialized(context, load.packageName,
+                            processOf(load.packageName));
                 } catch (Throwable skipped) {
                     probe("DEVICE_CARD_HOOK_SKIPPED "
                             + skipped.getClass().getSimpleName()
                             + (skipped.getMessage() == null ? "" : " " + skipped.getMessage()));
+                    ModuleStatusReporter.initFailed(context, load.packageName,
+                            processOf(load.packageName), skipped.getClass().getSimpleName());
                 }
                 return;
             }
             if (!HostIdentity.installed(context, HostIdentity.MI_PACKAGE)) {
                 probe("MI_PACKAGE_ABSENT");
+                ModuleStatusReporter.initFailed(context, load.packageName,
+                        processOf(load.packageName), "HOST_ABSENT");
                 return;
             }
+            boolean importReady = false;
             try {
                 MiFitnessImportHook.install(context, load.loader);
                 probe("OplusBandBridge: IMPORT_HOOK_INSTALLED");
+                importReady = true;
             } catch (Throwable incompatible) {
                 probe("OplusBandBridge: HOST_VERSION_UNSUPPORTED");
             }
@@ -183,6 +216,13 @@ public final class EntryPoint extends XposedModule {
                 ProtocolCaptureHook.install(context, load.loader);
             } catch (Throwable incompatible) {
                 probe("PROTOCOL_CAPTURE_UNAVAILABLE");
+            }
+            if (importReady) {
+                ModuleStatusReporter.initialized(context, load.packageName,
+                        processOf(load.packageName));
+            } else {
+                ModuleStatusReporter.initFailed(context, load.packageName,
+                        processOf(load.packageName), "IMPORT_HOOK_UNAVAILABLE");
             }
         });
     }
@@ -237,7 +277,8 @@ public final class EntryPoint extends XposedModule {
         return "OHEALTH_HOOKS_READY process=" + name + " ok=" + installedCount + " fail=" + failedCount;
     }
 
-    private static void installHealth(Context context, ClassLoader loader) {
+    private static void installHealth(Target target, Context context, ClassLoader loader) {
+        if (target != null) reportLoaded(target, context);
         if (context == null || !healthInstalled.compareAndSet(false, true)) return;
         String process = Application.getProcessName();
         boolean main = isMainHealthProcess(process);
@@ -360,6 +401,12 @@ public final class EntryPoint extends XposedModule {
             }
         }
         probeTrace(context, healthSummary(process, ok, fail));
+        if (fail == 0) {
+            ModuleStatusReporter.initialized(context, HEALTH_PACKAGE, process);
+        } else {
+            ModuleStatusReporter.initFailed(context, HEALTH_PACKAGE, process,
+                    "hooks_failed=" + fail + " ok=" + ok);
+        }
     }
 
     /**
