@@ -42,6 +42,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.itos.coui.host.CouiActionButtonView;
 import com.itos.coui.host.CouiConfirmDialog;
 import com.itos.coui.host.CouiIconButtonView;
+import com.itos.coui.host.CouiLoadingDialog;
 
 import org.json.JSONObject;
 
@@ -123,6 +124,7 @@ public final class OnboardingActivity extends AppCompatActivity {
     private TextView addDetail;
     private TextView addHint;
     private CouiActionButtonView addPrimary;
+    private CouiLoadingDialog addToHealthDialog;
 
     private WelcomeVideoView doneVideo;
     private FrameLayout doneHost;
@@ -139,6 +141,7 @@ public final class OnboardingActivity extends AppCompatActivity {
         renderStep(flow.page(), false);
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
+                if (addToHealthDialog != null) return;
                 goBack();
             }
         });
@@ -948,6 +951,8 @@ public final class OnboardingActivity extends AppCompatActivity {
             addPrimary.setEnabled(false);
             addHint.setText("正在接管手环，请稍候…");
         }
+        addToHealthDialog = CouiLoadingDialog.show(
+                this, "正在添加到健康…", UiStyle.contourGlow(this));
         worker.execute(() -> {
             String problem = "";
             try {
@@ -967,6 +972,7 @@ public final class OnboardingActivity extends AppCompatActivity {
             }
             String code = problem;
             main.post(() -> {
+                dismissAddToHealthLoading();
                 if (isFinishing() || isDestroyed()) return;
                 addingToHealth = false;
                 if (code.isBlank()) {
@@ -995,6 +1001,12 @@ public final class OnboardingActivity extends AppCompatActivity {
                 }
             });
         });
+    }
+
+    private void dismissAddToHealthLoading() {
+        CouiLoadingDialog dialog = addToHealthDialog;
+        addToHealthDialog = null;
+        if (dialog != null) dialog.dismiss();
     }
 
     private boolean hasBluetoothPermission() {
@@ -1418,6 +1430,7 @@ public final class OnboardingActivity extends AppCompatActivity {
     }
 
     @Override protected void onDestroy() {
+        dismissAddToHealthLoading();
         stopPulse();
         main.removeCallbacksAndMessages(null);
         worker.shutdownNow();

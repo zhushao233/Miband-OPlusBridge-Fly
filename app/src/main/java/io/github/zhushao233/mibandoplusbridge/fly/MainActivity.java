@@ -40,6 +40,7 @@ import androidx.core.content.ContextCompat;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.hchen.himiuix.MiuixBasicView;
 import com.itos.coui.host.CouiConfirmDialog;
+import com.itos.coui.host.CouiLoadingDialog;
 import com.itos.coui.host.CouiMenuRowView;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BandCatalog;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BandStateRepository;
@@ -182,6 +183,7 @@ public final class MainActivity extends AppCompatActivity {
     private boolean hostSupported;
     private boolean callPermissionsAsked;
     private boolean changingOwnership;
+    private CouiLoadingDialog addToHealthDialog;
     private boolean versionPromptShown;
     private boolean launchHostAfterOpen;
     private boolean profileAfterRestore;
@@ -279,20 +281,23 @@ public final class MainActivity extends AppCompatActivity {
         }
         backCallback = new OnBackPressedCallback(false) {
             @Override public void handleOnBackStarted(BackEventCompat event) {
-                if (!secondaryPage) return;
+                if (addToHealthDialog != null || !secondaryPage) return;
                 BridgeScreen target = primaryPage(currentTabId);
                 if (target != null) screen.beginPredictiveBack(target.body);
             }
 
             @Override public void handleOnBackProgressed(BackEventCompat event) {
-                if (secondaryPage) screen.updatePredictiveBack(event.getProgress());
+                if (addToHealthDialog == null && secondaryPage) {
+                    screen.updatePredictiveBack(event.getProgress());
+                }
             }
 
             @Override public void handleOnBackCancelled() {
-                if (secondaryPage) screen.cancelPredictiveBack();
+                if (addToHealthDialog == null && secondaryPage) screen.cancelPredictiveBack();
             }
 
             @Override public void handleOnBackPressed() {
+                if (addToHealthDialog != null) return;
                 if (secondaryPage) {
                     showPrimaryTab(currentTabId, true, PageTransition.BACK);
                     return;
@@ -629,6 +634,30 @@ public final class MainActivity extends AppCompatActivity {
         weather.setSummary("位置天气、城市关联");
         weather.setIcon(rowIcon(R.drawable.ic_weather));
 
+        toolsPage.heading("运动与定位");
+        LinearLayout workout = toolsPage.card();
+        gpsRelayRow = toolsPage.switchRow(workout, "GPS 中继",
+                "手环进入运动就绪页后把手机定位发送给手环，恢复 GNSS、实时配速和距离。");
+        gpsRelayRow.setChecked(BandLiveService.gpsRelayEnabled(this)
+                && hasPreciseLocation());
+        gpsRelayRow.setOnStateChangeListener(checked -> {
+            if (!checked) {
+                BandLiveService.setGpsRelayEnabled(this, false);
+                showStatus("GPS 中继已关闭。");
+                return true;
+            }
+            if (!hasPreciseLocation()) {
+                pendingGpsRelayEnable = true;
+                requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATION_PERMISSION);
+                return false;
+            }
+            BandLiveService.ensureProcess(this);
+            BandLiveService.setGpsRelayEnabled(this, true);
+            showStatus("GPS 中继已开启，手表运动会使用手机定位。");
+            return true;
+        });
+
         toolsPage.heading("语音与智能");
         LinearLayout voiceShortcut = toolsPage.card();
         voiceAssistantRow = toolsPage.navRow(voiceShortcut, "语音助手", () -> {
@@ -670,6 +699,9 @@ public final class MainActivity extends AppCompatActivity {
                             ? voice.preset().displayName() + " · 已开启"
                             : "已开启 · 请补齐转写与对话设置")
                     : "手环小爱语音转自定义大模型");
+        }
+        if (gpsRelayRow != null) {
+            gpsRelayRow.setChecked(BandLiveService.gpsRelayEnabled(this) && hasPreciseLocation());
         }
         if (deviceDetailRow == null) return;
         if (screen != null) screen.notifyContentChanged();
@@ -900,29 +932,6 @@ public final class MainActivity extends AppCompatActivity {
                     .setNegativeButton("取消", null)
                     .setPositiveButton("开始采集", (dialog, which) -> action("openCapture", null, debugStatus))
                     .show());
-            gpsRelayRow = debugPage.switchRow(protocol, "GPS 中继",
-                    "手环进入运动就绪页后把手机定位发送给手环，恢复 GNSS、实时配速和距离。");
-            gpsRelayRow.setChecked(BandLiveService.gpsRelayEnabled(this)
-                    && hasPreciseLocation());
-            gpsRelayRow.setOnStateChangeListener(checked -> {
-                if (!checked) {
-                    BandLiveService.setGpsRelayEnabled(this, false);
-                    showStatus("GPS 中继已关闭。");
-                    return true;
-                }
-                if (!hasPreciseLocation()) {
-                    pendingGpsRelayEnable = true;
-                    requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
-                            Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATION_PERMISSION);
-                    return false;
-                }
-                BandLiveService.ensureProcess(this);
-                BandLiveService.setGpsRelayEnabled(this, true);
-                showStatus("GPS 中继已开启，手表运动会使用手机定位。");
-                return true;
-            });
-            debugPage.caption("就绪页和运动中每秒发送一次手机定位；耗电会增加，暂停时保持定位，结束或断连后停止。"
-                    + "锁屏运动时，请把本应用的位置权限设为「始终允许」。");
             if (BetaPolicy.hasDeadline()) {
                 debugPage.caption("当前公测版本有效期至北京时间 " + BetaPolicy.EXPIRES_TEXT + "。");
             }
@@ -1624,6 +1633,7 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     @Override protected void onDestroy() {
+        dismissAddToHealthLoading();
         finishManualSyncFeedback();
         if (syncReceiverRegistered) {
             unregisterReceiver(manualSyncReceiver);
@@ -1906,6 +1916,7 @@ public final class MainActivity extends AppCompatActivity {
         changingOwnership = true;
         updateControls();
         showStatus(manualSync ? "正在连接并同步…" : "正在处理，请稍候…");
+        if (change == Change.ADD) showAddToHealthLoading();
         worker.execute(() -> {
             OwnershipController owner = new OwnershipController(this);
             BandStateRepository repository = new BandStateRepository(this);
@@ -1968,6 +1979,7 @@ public final class MainActivity extends AppCompatActivity {
                     ? "当前同步已排队，睡眠保护解除后继续。" : message;
             boolean followProfile = openProfileAfterRestore(change, officialRestored);
             main.post(() -> {
+                if (change == Change.ADD) dismissAddToHealthLoading();
                 if (isDestroyed()) return;
                 changingOwnership = false;
                 if (manualSync && !syncAccepted[0]) finishManualSyncFeedback();
@@ -1984,6 +1996,20 @@ public final class MainActivity extends AppCompatActivity {
                 }
             });
         });
+    }
+
+    private void showAddToHealthLoading() {
+        if (isFinishing() || isDestroyed()) return;
+        addToHealthDialog = CouiLoadingDialog.show(
+                this, "正在添加到健康…", UiStyle.contourGlow(this));
+        if (backCallback != null) backCallback.setEnabled(true);
+    }
+
+    private void dismissAddToHealthLoading() {
+        CouiLoadingDialog dialog = addToHealthDialog;
+        addToHealthDialog = null;
+        if (dialog != null) dialog.dismiss();
+        if (backCallback != null) backCallback.setEnabled(secondaryPage);
     }
 
     private static String failureCode(Exception failure) {
