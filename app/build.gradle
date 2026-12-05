@@ -21,6 +21,10 @@ def signingConfigured = [signingStorePath, signingStorePassword,
     it != null && !it.isBlank()
 }
 def signingStoreFile = signingConfigured ? rootProject.file(signingStorePath) : null
+def betaExpiresAtMs = (project.findProperty('betaExpiresAtMs') ?: '0').toString()
+if (!(betaExpiresAtMs ==~ /[0-9]+/)) {
+    throw new GradleException("betaExpiresAtMs must be a Unix epoch millisecond value")
+}
 
 android {
     namespace 'io.github.zhushao233.mibandoplusbridge.fly'
@@ -30,8 +34,9 @@ android {
         applicationId 'io.github.zhushao233.mibandoplusbridge.fly'
         minSdk 36
         targetSdk 36
-        versionCode 139
-        versionName '1.13.9'
+        versionCode 140
+        versionName '1.14.1'
+        buildConfigField 'long', 'BETA_EXPIRES_AT_MS', "${betaExpiresAtMs}L"
         // LSPosed auto hot reload only fires when the installed versionCode changes.
         // For a dev loop: ./gradlew :app:assembleDebug -PhotReloadVersionCode=<higher number>
         if (project.hasProperty('hotReloadVersionCode')) {
@@ -65,11 +70,11 @@ android {
 }
 
 tasks.configureEach {
-    if (name == 'packageDebug' || name == 'packageRelease') {
+    if (name == 'packageRelease') {
         doFirst {
             if (!signingConfigured) {
-                throw new GradleException("Missing signing configuration: set environment variables "
-                        + "or create signing.properties")
+                throw new GradleException("Release 构建需要签名配置：设置 OPLUSBAND_* 环境变量"
+                        + "或创建 signing.properties（storeFile/storePassword/keyAlias/keyPassword）")
             }
         }
     }

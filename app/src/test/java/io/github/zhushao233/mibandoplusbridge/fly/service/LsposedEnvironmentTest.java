@@ -70,6 +70,20 @@ public final class LsposedEnvironmentTest {
                 LsposedEnvironment.resolveModuleState(false, true, null, true));
     }
 
+    @Test public void missingXposedRuntimeIsUnsupported() {
+        assertEquals(LsposedEnvironment.FrameworkState.UNSUPPORTED,
+                LsposedEnvironment.resolveFrameworkState(false, false));
+        assertEquals(LsposedEnvironment.FrameworkState.UNSUPPORTED,
+                LsposedEnvironment.resolveFrameworkState(true, false));
+    }
+
+    @Test public void visibleXposedRuntimeReflectsManagerPresence() {
+        assertEquals(LsposedEnvironment.FrameworkState.CONNECTED,
+                LsposedEnvironment.resolveFrameworkState(true, true));
+        assertEquals(LsposedEnvironment.FrameworkState.UNKNOWN,
+                LsposedEnvironment.resolveFrameworkState(false, true));
+    }
+
     @Test public void activeReceiptShowsActivatedWithoutClaimingTheManagerSwitch() {
         LsposedEnvironment.Status status = new LsposedEnvironment.Status(
                 true, LsposedEnvironment.InstallState.INSTALLED,

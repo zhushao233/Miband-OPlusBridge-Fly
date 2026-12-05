@@ -15,6 +15,11 @@ import java.util.Locale;
  */
 public final class SportGpsParser {
     private static final int MAX_POINTS = 1500;
+    private static final double SPIKE_MIN_METERS = 15.0;
+    private static final double SPIKE_DUPLICATE_METERS = 0.6;
+    private static final long SPIKE_REPLAY_MIN_MS = 5_000L;
+    private static final long SPIKE_REPLAY_MAX_MS = 90_000L;
+    private static final long PAUSE_GAP_MS = 5_000L;
 
     private SportGpsParser() {}
 
@@ -77,7 +82,7 @@ public final class SportGpsParser {
         if (points.size() < 2) throw unsupported("UNSUPPORTED_SPORT_FILE");
         long start = headerMs > 0 ? headerMs : first;
         long stop = Math.max(start + 1000L, Math.max(last, first));
-        List<double[]> kept = downsample(points);
+        List<double[]> kept = markPauseGaps(downsample(dropReplayedSpikes(points)));
         return new Track(start, stop, kept.size(), payload(kept));
     }
 
@@ -126,8 +131,76 @@ public final class SportGpsParser {
         if (points.size() < 2) throw unsupported("UNSUPPORTED_SPORT_FILE");
         long start = headerMs > 0 ? headerMs : first;
         long stop = Math.max(start + 1000L, Math.max(last, first));
-        List<double[]> kept = downsample(points);
+        List<double[]> kept = markPauseGaps(downsample(dropReplayedSpikes(points)));
         return new Track(start, stop, kept.size(), payload(kept));
+    }
+
+    /**
+     * Drops a single point that exactly repeats a point 5-90 seconds earlier while both
+     * neighbours are far away. The band occasionally writes a stale location frame; the
+     * result is a visible out-and-back spike and an inflated path length.
+     */
+    static List<double[]> dropReplayedSpikes(List<double[]> points) {
+        if (points.size() < 3) return points;
+        List<double[]> kept = new ArrayList<>(points.size());
+        for (int i = 0; i < points.size(); i++) {
+            if (i > 0 && i + 1 < points.size()
+                    && distanceMeters(points.get(i - 1), points.get(i)) > SPIKE_MIN_METERS
+                    && distanceMeters(points.get(i), points.get(i + 1)) > SPIKE_MIN_METERS
+                    && repeatsEarlierPoint(points, i)) {
+                continue;
+            }
+            kept.add(points.get(i));
+        }
+        return kept;
+    }
+
+    private static boolean repeatsEarlierPoint(List<double[]> points, int index) {
+        double[] point = points.get(index);
+        for (int earlier = index - 1; earlier >= 0; earlier--) {
+            long gap = (long) (point[2] - points.get(earlier)[2]);
+            if (gap > SPIKE_REPLAY_MAX_MS) break;
+            if (gap >= SPIKE_REPLAY_MIN_MS
+                    && distanceMeters(point, points.get(earlier)) <= SPIKE_DUPLICATE_METERS) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static double distanceMeters(double[] a, double[] b) {
+        double lat1 = Math.toRadians(a[0]);
+        double lat2 = Math.toRadians(b[0]);
+        double dLat = lat2 - lat1;
+        double dLon = Math.toRadians(b[1] - a[1]);
+        double h = Math.sin(dLat / 2) * Math.sin(dLat / 2)
+                + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+        return 2 * 6_371_000 * Math.asin(Math.sqrt(h));
+    }
+
+    /**
+     * OPPO uses one point with pause=1 to cut the line before the next segment. A workout pause
+     * leaves no points behind, only a time gap, so insert that marker at the last known position.
+     * Applied after downsampling so the marker itself is never thinned out.
+     */
+    static List<double[]> markPauseGaps(List<double[]> points) {
+        if (points == null || points.size() < 2) return points;
+        List<double[]> marked = new ArrayList<>(points.size() + 4);
+        double[] previous = null;
+        for (double[] point : points) {
+            if (previous != null && (long) (point[2] - previous[2]) > PAUSE_GAP_MS) {
+                marked.add(new double[] {previous[0], previous[1], previous[2] + 1, 0, 1});
+            }
+            marked.add(withState(point));
+            previous = point;
+        }
+        return marked;
+    }
+
+    private static double[] withState(double[] point) {
+        return new double[] {point[0], point[1], point[2],
+                point.length > 3 ? point[3] : 0,
+                point.length > 4 ? point[4] : 0};
     }
 
     /**
@@ -144,10 +217,11 @@ public final class SportGpsParser {
             return null;
         }
         if (stride < 5 || (part.length - 1) % stride != 0) return null;
+        double scale = speedScale(part, stride);
         double[] speeds = new double[(part.length - 1) / stride];
         int count = 0;
         for (int i = 1 + stride; i + 4 < part.length; i += stride) {
-            double speed = speedAt(part, i + 4);
+            double speed = speedAt(part, i + 4) * scale;
             if (speed > 0) speeds[count++] = speed;
         }
         if (count < 2) return null;
@@ -158,7 +232,7 @@ public final class SportGpsParser {
         StringBuilder body = new StringBuilder("2,0,0");
         int points = 0;
         for (int i = 1 + stride; i + 4 < part.length; i += stride) {
-            double speed = speedAt(part, i + 4);
+            double speed = speedAt(part, i + 4) * scale;
             if (speed < 0.3d || speed > cap) continue;
             int pace = (int) Math.round(1000.0d / speed);
             if (pace < 30 || pace > 7200) continue;
@@ -166,6 +240,51 @@ public final class SportGpsParser {
             points++;
         }
         return points < 2 ? null : body.toString();
+    }
+
+    private static double speedScale(String[] part, int stride) {
+        double[] ratios = new double[(part.length - 1) / stride];
+        int count = 0;
+        for (int i = 1 + stride; i + 4 + stride <= part.length; i += stride) {
+            long start;
+            long end;
+            double startLatitude;
+            double startLongitude;
+            double endLatitude;
+            double endLongitude;
+            double raw;
+            try {
+                start = Long.parseLong(part[i]);
+                startLatitude = Double.parseDouble(part[i + 1]);
+                startLongitude = Double.parseDouble(part[i + 2]);
+                raw = Double.parseDouble(part[i + 4]);
+                end = Long.parseLong(part[i + stride]);
+                endLatitude = Double.parseDouble(part[i + stride + 1]);
+                endLongitude = Double.parseDouble(part[i + stride + 2]);
+            } catch (NumberFormatException invalid) {
+                continue;
+            }
+            double seconds = (end - start) / 1000.0d;
+            if (seconds <= 0 || seconds > 5 || raw < 0.5d) continue;
+            double moved = distanceMeters(startLatitude, startLongitude, endLatitude, endLongitude);
+            double measured = moved / seconds;
+            if (measured < 0.2d || measured > 20d) continue;
+            ratios[count++] = raw / measured;
+        }
+        if (count < 5) return 1;
+        double[] ordered = Arrays.copyOf(ratios, count);
+        Arrays.sort(ordered);
+        double ratio = ordered[count / 2];
+        if (ratio < 3d) return 1;
+        return Math.pow(10d, -Math.round(Math.log10(ratio)));
+    }
+
+    private static double distanceMeters(double startLatitude, double startLongitude,
+            double endLatitude, double endLongitude) {
+        double latitude = Math.toRadians((startLatitude + endLatitude) / 2d);
+        double x = (endLongitude - startLongitude) * 111_320d * Math.cos(latitude);
+        double y = (endLatitude - startLatitude) * 110_540d;
+        return Math.hypot(x, y);
     }
 
     private static double speedAt(String[] part, int index) {
@@ -200,7 +319,7 @@ public final class SportGpsParser {
                     .append((long) point[2]).append(',')
                     .append(String.format(Locale.US, "%.6f", point[0])).append(',')
                     .append(String.format(Locale.US, "%.6f", point[1]))
-                    .append(",0,")
+                    .append(',').append(point.length > 4 ? (long) point[4] : 0).append(',')
                     .append(String.format(Locale.US, "%.2f", point.length > 3 ? point[3] : 0));
         }
         return body.toString();

@@ -125,6 +125,9 @@ public final class BandDetailsActivity extends AppCompatActivity {
         display.addView(language, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout links = screen.card();
+        screen.navRow(links, "同步手环时间", () -> reportBandSetting(
+                BandLiveService.requestClockFormat(this, BandDisplaySettings.use12Hour(this)),
+                "手环时间已同步"));
         screen.navRow(links, "打开 OPPO 健康", () -> openPackage(OHEALTH));
         screen.navRow(links, "打开 KernelSU", () -> openPackage(KERNELSU));
         stepReviews = screen.card();

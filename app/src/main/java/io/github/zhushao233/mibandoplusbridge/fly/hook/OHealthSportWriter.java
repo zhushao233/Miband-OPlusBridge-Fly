@@ -21,6 +21,7 @@ import org.json.JSONObject;
 /** Writes one Xiaomi sport summary into OHealth table 1004 (DBOneTimeSport). */
 final class OHealthSportWriter {
     static final int TABLE = 1004;
+    private static final String MARK_VERSION = ":u9";
     private static final String[] COLUMNS = {"recordId", "revision", "record"};
     private final OHealthHealthImportHook.HostContract host;
     private final Constructor<?> created;
@@ -65,6 +66,7 @@ final class OHealthSportWriter {
         List<HealthRecord> tracks = history(context, account, queued, "sport_track");
         for (HealthRecord record : history(context, account, queued, "sport_session")) {
             HealthRecord track = match(record, tracks);
+            HealthRecord aligned = alignToTrack(record, track);
             String key = device + ":" + record.recordId;
             long occupied;
             try {
@@ -79,8 +81,8 @@ final class OHealthSportWriter {
                 saved = "";
             }
             int trackLength = track == null ? 0 : track.track.length();
-            long slot = nextSlot(record.endMs, saved, occupied, record.revision, trackLength);
-            String mark = record.revision + ":" + trackLength + ":" + slot + ":u7";
+            long slot = nextSlot(aligned.endMs, saved, occupied, record.revision, trackLength);
+            String mark = record.revision + ":" + trackLength + ":" + slot + MARK_VERSION;
             if (mark.equals(saved)) continue;
             if (!written.edit().putLong(key + ":end", slot).commit()) {
                 throw new IllegalStateException("SPORT_IMPORT_MEMORY_FAILED");
@@ -88,7 +90,7 @@ final class OHealthSportWriter {
             try {
                 if (store(api, account, queued, device,
                         OHealthStepWriter.deviceCategory(band.getString("modelId", "")),
-                        record, track, slot, !saved.isEmpty())) {
+                        aligned, track, slot, !saved.isEmpty())) {
                     if (!written.edit().putString(key, mark).commit()) {
                         throw new IllegalStateException("SPORT_IMPORT_MEMORY_FAILED");
                     }
@@ -111,14 +113,46 @@ final class OHealthSportWriter {
     }
 
     /**
+     * Some firmware dates the summary and the file header one day ahead while the GPS points
+     * keep the real UTC time. Align a whole-day clock error to the track's first point so the
+     * OHealth row lands on the day the workout actually happened.
+     */
+    static HealthRecord alignToTrack(HealthRecord session, HealthRecord track) {
+        long firstPoint = firstTrackPoint(track);
+        if (firstPoint <= 0) return session;
+        long delta = firstPoint - session.startMs;
+        long days = Math.round(delta / 86_400_000.0d);
+        long shift = days * 86_400_000L;
+        if (days == 0 || Math.abs(delta - shift) > 6L * 3_600_000L) return session;
+        return new HealthRecord(session.recordId, session.deviceId, session.kind,
+                session.startMs + shift, session.endMs + shift, session.value, session.stage,
+                session.revision, session.timezone, session.measurementMode, session.complete,
+                session.calories, session.distance, session.moveAbout, session.reps, session.heart,
+                session.duration, session.bestPace, session.avgCadence, session.maxCadence,
+                session.track);
+    }
+
+    private static long firstTrackPoint(HealthRecord track) {
+        if (track == null || track.track == null) return 0;
+        String[] part = track.track.split(",");
+        if (part.length < 7) return 0;
+        try {
+            return Long.parseLong(part[6]);
+        } catch (NumberFormatException invalid) {
+            return 0;
+        }
+    }
+
+    /**
      * Health keeps the first row for a start, end and mode, and a later insert does not replace
      * its track. A hidden row still occupies that key, so a replacement ends one millisecond later.
      */
     static long nextSlot(long sessionEnd, String saved, long occupied, int revision, int trackLength) {
         String prefix = revision + ":" + trackLength + ":";
-        if (saved != null && saved.startsWith(prefix) && saved.endsWith(":u7")) {
+        if (saved != null && saved.startsWith(prefix) && saved.endsWith(MARK_VERSION)) {
             try {
-                long marked = Long.parseLong(saved.substring(prefix.length(), saved.length() - 3));
+                long marked = Long.parseLong(saved.substring(
+                        prefix.length(), saved.length() - MARK_VERSION.length()));
                 if (marked >= sessionEnd && marked - sessionEnd < 20) return marked;
             } catch (NumberFormatException | IndexOutOfBoundsException ignored) { }
         }
@@ -182,7 +216,7 @@ final class OHealthSportWriter {
         }
     }
 
-    private static String metadata(HealthRecord record, int mode, boolean tracked, String pace)
+    static String metadata(HealthRecord record, int mode, boolean tracked, String pace)
             throws Exception {
         JSONObject json = new JSONObject();
         json.put("sportMode", mode);
@@ -195,6 +229,14 @@ final class OHealthSportWriter {
         if (record.distance != null) json.put("totalDistance", record.distance);
         if (record.reps != null) json.put("totalSteps", record.reps);
         if (record.heart != null) json.put("avgHeartRate", record.heart);
+        if (record.avgCadence != null) json.put("avgStepRate", record.avgCadence);
+        if (record.maxCadence != null) json.put("bestStepRate", record.maxCadence);
+        if (record.avgCadence != null || record.maxCadence != null) {
+            JSONObject runExtra = new JSONObject();
+            if (record.avgCadence != null) runExtra.put("avgCadence", record.avgCadence);
+            if (record.maxCadence != null) runExtra.put("maxCadence", record.maxCadence);
+            json.put("runExtra", runExtra.toString());
+        }
         if (record.distance != null && record.distance > 0) {
             long secondsPerKm = Math.round(seconds * 1000.0 / record.distance);
             if (secondsPerKm >= 30 && secondsPerKm <= 7200) json.put("avgPace", secondsPerKm);

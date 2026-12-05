@@ -38,6 +38,15 @@ Gadgetbridge 的固定提交为 `75f923904f8504b03fabdee0987fd1c269a92278`；
 
 上述依赖通过 Gradle 解析，其许可证随构件元数据提供，不在本仓库重复收录全文。
 
+## ColorOS 引导页资源
+
+`guide_page_image_background*.webp`、`complete_page_fireworks*.mp4`、
+`guide_page_content_animation*.mp4` 为 ColorOS 系统「使用引导」页的原始资源副本，
+版权归 OPPO / ColorOS 权利人所有，未获授权分发。
+
+本项目仅在本地演示场景中使用，不主张任何权利；如需分发或商用，
+请替换为你自己的素材。若权利人提出异议，将立即移除上述文件。
+
 ## 第三方资源与商标
 
 - ColorOS 系统图标、开关加载图等资源来自用户提供的系统材料，原厂权利保留，

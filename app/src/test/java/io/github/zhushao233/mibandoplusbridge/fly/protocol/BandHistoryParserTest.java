@@ -939,6 +939,9 @@ public final class BandHistoryParserTest {
     }
 
     @Test public void sportSummariesKeepTheWorkoutTheBandRecorded() throws Exception {
+        var walk = assertSport(22, 6, 2, 1, "健走", 106, 77, 140, 132);
+        assertEquals(Integer.valueOf(21), walk.avgCadence);
+        assertEquals(Integer.valueOf(156), walk.maxCadence);
         assertSport(22, 9, 1, 2, "户外跑步", 5_200, 310, 6_400, 148);
         assertSport(22, 9, 2, 1, "健走", 3_100, 180, 4_200, 102);
         assertSport(22, 9, 15, 506, "徒步", 8_400, 540, 11_000, 121);
@@ -972,6 +975,22 @@ public final class BandHistoryParserTest {
         assertEquals("sport_track", older.measurements.get(0).kind);
         assertTrue(older.measurements.get(0).track.contains("28.699900"));
         assertTrue(older.measurements.get(0).track.contains("116.016899"));
+    }
+
+    @Test public void relaySpeedTenthsScaleFollowsTheTrackGeometry() {
+        StringBuilder gps = new StringBuilder("5,0,0,0,0,0");
+        long start = 1_700_000_000_000L;
+        for (int i = 0; i < 12; i++) {
+            gps.append(',').append(start + i * 1000L)
+                    .append(',').append(String.format(java.util.Locale.US, "%.6f", 23.4d + i * 0.00001d))
+                    .append(',').append(String.format(java.util.Locale.US, "%.6f", 110.0d))
+                    .append(",0,11.10");
+        }
+        String pace = SportGpsParser.paceSeries(gps.toString());
+        assertTrue(pace != null && pace.startsWith("2,0,0,"));
+        int secondsPerKilometre = Integer.parseInt(pace.split(",")[4]);
+        assertTrue("pace " + secondsPerKilometre,
+                secondsPerKilometre >= 850 && secondsPerKilometre <= 950);
     }
 
     @Test public void band8ProExportedSummariesBecomeTheRideAndTheFreeSession() throws Exception {
@@ -1090,7 +1109,8 @@ public final class BandHistoryParserTest {
         return file(version, 0x80 | (activity << 2) | 2, data);
     }
 
-    private static void assertSport(int activity, int version, Integer subSport, int mode, String name,
+    private static BandHistoryParser.Measurement assertSport(int activity, int version,
+            Integer subSport, int mode, String name,
             Integer distance, int calories, Integer steps, int heart) throws Exception {
         var session = parseSport(activity, version, subSport, distance, calories, steps, heart);
         assertEquals(mode, session.value.intValue());
@@ -1101,6 +1121,7 @@ public final class BandHistoryParserTest {
         assertEquals(Integer.valueOf(heart), session.heart);
         assertEquals(1_800_000L, session.endMs - session.startMs);
         assertEquals("+05:30", session.timezone);
+        return session;
     }
 
     private static BandHistoryParser.Measurement parseSport(int activity, int version, Integer subSport,
@@ -1110,7 +1131,8 @@ public final class BandHistoryParserTest {
 
     private static BandHistoryParser.Measurement parseSport(int activity, int version, Integer subSport,
             Integer distance, int calories, Integer steps, Integer heart) throws Exception {
-        var parsed = parser().parseFile(sportFile(activity, version, subSport, distance, calories, steps, heart));
+        var parsed = parser().parseFile(sportFile(activity, version, subSport, distance, calories,
+                steps, heart, version == 6 ? 21 : null, version == 6 ? 156 : null));
         assertEquals("PARSED", parsed.parseStatus);
         assertEquals(1, parsed.measurements.size());
         return parsed.measurements.get(0);
@@ -1118,6 +1140,11 @@ public final class BandHistoryParserTest {
 
     private static byte[] sportFile(int activity, int version, Integer subSport, Integer distance,
             int calories, Integer steps, Integer heart) {
+        return sportFile(activity, version, subSport, distance, calories, steps, heart, null, null);
+    }
+
+    private static byte[] sportFile(int activity, int version, Integer subSport, Integer distance,
+            int calories, Integer steps, Integer heart, Integer avgCadence, Integer maxCadence) {
         java.util.Map<String, Long> values = new java.util.HashMap<>();
         if (subSport != null) values.put("subSportType", subSport.longValue());
         values.put("startTime", (long) START_SECONDS);
@@ -1127,6 +1154,8 @@ public final class BandHistoryParserTest {
         if (distance != null) values.put("totalDistance", distance.longValue());
         if (steps != null) values.put(activity == 14 ? "totalJumps" : "totalSteps", steps.longValue());
         if (heart != null) values.put("avgHeartRate", heart.longValue());
+        if (avgCadence != null) values.put("avgCadence", avgCadence.longValue());
+        if (maxCadence != null) values.put("maxCadence", maxCadence.longValue());
         SportReportLayouts.Layout layout = SportReportLayouts.layout(activity == 10 ? 9 : activity, version);
         java.util.Set<String> gates = new java.util.HashSet<>();
         for (SportReportLayouts.Field field : layout.fields) {

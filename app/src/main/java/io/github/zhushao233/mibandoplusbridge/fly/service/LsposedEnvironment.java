@@ -6,14 +6,11 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
-import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import io.github.zhushao233.mibandoplusbridge.fly.data.ModuleReceiptStore;
 
@@ -29,7 +26,13 @@ public final class LsposedEnvironment {
     private static final String LSPD_PACKAGE = "org.lsposed.lspd";
     private static final String MANAGER_PROVIDER = "content://org.lsposed.manager.provider";
 
-    public enum FrameworkState { CONNECTED, DISCONNECTED, UNSUPPORTED, UNKNOWN }
+    public enum FrameworkState {
+        /** An Xposed-compatible runtime is visible. This does not prove this module is enabled. */
+        CONNECTED,
+        DISCONNECTED,
+        UNSUPPORTED,
+        UNKNOWN
+    }
     public enum InstallState { INSTALLED, NOT_INSTALLED, UNKNOWN }
     public enum ModuleState {
         UNKNOWN,
@@ -189,8 +192,15 @@ public final class LsposedEnvironment {
         boolean xposedEnvironment = checkXposedEnvironment();
         ModuleState moduleState = resolveModuleState(
                 active, manager, managerEnabled, xposedEnvironment);
-        return new Status(manager, moduleInstall, FrameworkState.UNSUPPORTED, targets, version,
+        return new Status(manager, moduleInstall,
+                resolveFrameworkState(manager, xposedEnvironment), targets, version,
                 moduleState, initFailed);
+    }
+
+    static FrameworkState resolveFrameworkState(boolean managerInstalled,
+                                                boolean xposedEnvironment) {
+        if (!xposedEnvironment) return FrameworkState.UNSUPPORTED;
+        return managerInstalled ? FrameworkState.CONNECTED : FrameworkState.UNKNOWN;
     }
 
     static ModuleState resolveModuleState(boolean active, boolean managerInstalled,
@@ -373,7 +383,4 @@ public final class LsposedEnvironment {
         }
     }
 
-    private static String time(long at) {
-        return new SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(new Date(at));
-    }
 }

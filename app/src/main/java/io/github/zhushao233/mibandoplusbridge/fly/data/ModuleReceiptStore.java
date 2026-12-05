@@ -54,7 +54,7 @@ public final class ModuleReceiptStore {
                 row.put("at", receipt.reportedAt());
                 row.put("error", clean(receipt.error(), 200));
                 all.put(receipt.packageName() + "|" + clean(receipt.processName(), 160), row);
-                prefs.edit().putString(KEY, all.toString()).commit();
+                prefs.edit().putString(KEY, all.toString()).apply();
             } catch (Exception ignored) {
                 // A receipt is diagnostic data; never let a storage failure affect the hook.
             }
@@ -79,8 +79,11 @@ public final class ModuleReceiptStore {
         } catch (RuntimeException ignored) {
             // Fall through to the elapsed-time identity.
         }
-        // The two clocks are read a few milliseconds apart. A coarse wall-clock bucket keeps the
-        // fallback identity stable across provider and UI reads within one boot.
+        // Fallback: only used when BOOT_COUNT is unavailable. The two clocks are read a few
+        // milliseconds apart, so a coarse wall-clock bucket keeps the identity stable across
+        // provider and UI reads within one boot. If the user moves the system clock by more than
+        // ten minutes, the identity changes and receipts show as STALE; that false positive is
+        // acceptable because this fallback is rare.
         long bootWallClock = System.currentTimeMillis() - SystemClock.elapsedRealtime();
         return "elapsed-" + (bootWallClock / 600_000L);
     }

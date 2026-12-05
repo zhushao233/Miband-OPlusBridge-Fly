@@ -45,6 +45,8 @@ import com.itos.coui.host.CouiIconButtonView;
 
 import org.json.JSONObject;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Scanner;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -70,50 +72,15 @@ public final class OnboardingActivity extends AppCompatActivity {
     public static final String EXTRA_REPLAY =
             "io.github.zhushao233.mibandoplusbridge.fly.extra.ONBOARDING_REPLAY";
 
-    private static final int STEP_WELCOME = 0;
-    private static final int STEP_TIPS = 1;
-    private static final int STEP_TERMS = 2;
-    private static final int STEP_ENVIRONMENT = 3;
-    private static final int STEP_IMPORT = 4;
-    private static final int STEP_ADD = 5;
-    private static final int STEP_DONE = 6;
-    private static final int STEP_COUNT = 7;
     private static final int BLUETOOTH_PERMISSION = 41;
 
     private static final String APP_NAME = "米系穿戴桥接·飞跃版";
-    private static final String TERMS =
-            "米系穿戴桥接·飞跃版（以下简称“本模块”）是一个开源的 LSPosed 模块，用于把小米运动健康中的"
-                    + "手环绑定接到 ColorOS 设备空间与 OPPO 健康。\n\n"
-                    + "1. 许可\n"
-                    + "本模块以 GNU Affero 通用公共许可证第 3 版或更高版本（AGPL-3.0-or-later）"
-                    + "发布。你可以在遵守该许可证的前提下使用、研究、修改和分发本模块。\n\n"
-                    + "2. 使用条件\n"
-                    + "本模块需要 Root 权限与 LSPosed 框架，并需要勾选小米运动健康、OPPO 健康与"
-                    + "设备空间三个作用域。请只在你自己拥有或已获得明确授权的设备上使用。\n\n"
-                    + "3. 数据处理\n"
-                    + "本模块全程在本机处理数据。导入的手环密钥只保存在本应用的私有目录中，"
-                    + "仅用于本机连接。\n\n"
-                    + "4. 风险提示\n"
-                    + "本模块通过 Hook 修改系统应用的行为。请在使用前完成备份，并确认自己具备"
-                    + "恢复能力。\n\n"
-                    + "5. 无担保\n"
-                    + "本模块按“现状”提供。在法律允许的范围内，作者就适销性、特定用途适用性"
-                    + "与侵权情形保留免责声明。\n\n"
-                    + "6. 第三方说明\n"
-                    + "小米运动健康、OPPO 健康、ColorOS 及相关商标归各自权利人所有。本模块是"
-                    + "独立的第三方项目，与小米、OPPO 之间保持独立。\n\n"
-                    + "7. 合规使用\n"
-                    + "请遵守你所在地区的法律法规以及相关服务条款，并将本模块用于合法用途。\n\n"
-                    + "8. 协议变更\n"
-                    + "本协议可能随版本更新而调整。继续使用新版本即视为接受更新后的条款。\n\n"
-                    + "9. 联系方式\n"
-                    + "问题与建议请提交到项目仓库的 issue。";
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final OnboardingFlow flow = new OnboardingFlow();
 
     private boolean replay;
-    private int step = STEP_WELCOME;
     private int insetTop;
     private int insetBottom;
     private WelcomeBackdrop welcome;
@@ -150,6 +117,7 @@ public final class OnboardingActivity extends AppCompatActivity {
 
     private boolean addingToHealth;
     private boolean healthAdded;
+    private boolean betaExpiryShown;
     private View addDot;
     private TextView addState;
     private TextView addDetail;
@@ -166,20 +134,12 @@ public final class OnboardingActivity extends AppCompatActivity {
         configureWindow();
         buildShell();
         if (state != null) {
-            step = Math.max(STEP_WELCOME, Math.min(STEP_DONE, state.getInt("step", STEP_WELCOME)));
+            flow.restore(state.getInt("step", 0));
         }
-        showStep(step, false);
+        renderStep(flow.page(), false);
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
-                if (step == STEP_DONE) {
-                    if (replay) finish();
-                    return;
-                }
-                if (step > STEP_WELCOME) {
-                    showStep(step - 1, true);
-                    return;
-                }
-                finish();
+                goBack();
             }
         });
     }
@@ -222,8 +182,7 @@ public final class OnboardingActivity extends AppCompatActivity {
         backButton = new CouiIconButtonView(this);
         backButton.setDarkTheme(nightMode());
         backButton.setContentDescription("上一步");
-        backButton.setOnAction(
-                () -> showStep(Math.max(STEP_WELCOME, step - 1), true));
+        backButton.setOnAction(this::goBack);
         topBar.addView(backButton, new LinearLayout.LayoutParams(dp(44), dp(44)));
         topBar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
 
@@ -250,7 +209,7 @@ public final class OnboardingActivity extends AppCompatActivity {
                 ColorStateList.valueOf(withAlpha(color(R.color.onboarding_light_ink), 28)),
                 closeShape, null));
         closeButton.setOnClickListener(view -> finish());
-        closeButton.setVisibility(replay ? View.VISIBLE : View.GONE);
+        closeButton.setVisibility(flow.shouldShowClose(replay) ? View.VISIBLE : View.GONE);
         closeButton.setElevation(dp(4));
         FrameLayout.LayoutParams closeParams =
                 new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.TOP | Gravity.END);
@@ -285,10 +244,10 @@ public final class OnboardingActivity extends AppCompatActivity {
 
     private void applyContentInsets(View content) {
         Object tag = content.getTag();
-        if (!(tag instanceof Integer page)) return;
-        if (page == STEP_WELCOME) {
+        if (!(tag instanceof OnboardingFlow.Step page)) return;
+        if (page == OnboardingFlow.Step.WELCOME) {
             content.setPadding(0, insetTop, 0, insetBottom);
-        } else if (page == STEP_DONE) {
+        } else if (page == OnboardingFlow.Step.DONE) {
             content.setPadding(0, 0, 0, 0);
             if (doneNext != null) {
                 FrameLayout.LayoutParams params =
@@ -301,20 +260,45 @@ public final class OnboardingActivity extends AppCompatActivity {
         }
     }
 
-    private void showStep(int next, boolean animate) {
-        if (next < STEP_WELCOME || next >= STEP_COUNT) return;
-        int previous = step;
-        step = next;
-        if (previous == STEP_WELCOME && next != STEP_WELCOME) welcome.leaveWelcome();
+    private void navigate(int page) {
+        renderStep(page, true);
+    }
+
+    private void advance() {
+        int next = flow.page() + 1;
+        if (next >= OnboardingFlow.PAGE_COUNT) return;
+        renderStep(next, true);
+    }
+
+    private void goBack() {
+        int previous = flow.page();
+        if (flow.back(replay)) {
+            finish();
+            return;
+        }
+        renderStepFrom(previous, flow.current(), true);
+    }
+
+    private void renderStep(int page, boolean animate) {
+        int previous = flow.page();
+        if (!flow.goTo(page)) return;
+        renderStepFrom(previous, flow.current(), animate);
+    }
+
+    private void renderStepFrom(int previousPage, OnboardingFlow.Step next, boolean animate) {
+        if (previousPage == OnboardingFlow.Step.WELCOME.ordinal()
+                && next != OnboardingFlow.Step.WELCOME) {
+            welcome.leaveWelcome();
+        }
         updateChrome(animate);
 
         View old = stepHost.getChildAt(0);
-        View content = buildStep(step);
-        content.setTag(step);
+        View content = buildStep(next);
+        content.setTag(next);
         applyContentInsets(content);
         stepHost.addView(content, new FrameLayout.LayoutParams(-1, -1));
         if (animate) {
-            int direction = next > previous ? 1 : -1;
+            int direction = next.ordinal() > previousPage ? 1 : -1;
             int distance = Math.max(dp(48), stepHost.getWidth());
             content.setTranslationX(direction * distance);
             content.animate().translationX(0f).setDuration(360L)
@@ -330,17 +314,17 @@ public final class OnboardingActivity extends AppCompatActivity {
             content.setTranslationX(0f);
             if (old != null) stepHost.removeView(old);
         }
-        onStepVisible(step);
+        onStepVisible(next);
     }
 
     private void updateChrome(boolean animate) {
-        boolean chrome = step >= STEP_TIPS && step <= STEP_ADD;
+        boolean chrome = flow.isChromeVisible();
         topBar.setVisibility(chrome ? View.VISIBLE : View.GONE);
         if (backButton != null) backButton.setDarkTheme(nightMode());
-        closeButton.setVisibility(replay ? View.VISIBLE : View.GONE);
+        closeButton.setVisibility(flow.shouldShowClose(replay) ? View.VISIBLE : View.GONE);
         updateCloseButtonStyle();
         updateSystemBarAppearance();
-        float target = step == STEP_WELCOME ? 0f : 1f;
+        float target = flow.is(OnboardingFlow.Step.WELCOME) ? 0f : 1f;
         veil.animate().cancel();
         if (animate) {
             veil.animate().alpha(target).setDuration(320L).start();
@@ -352,17 +336,19 @@ public final class OnboardingActivity extends AppCompatActivity {
 
     private void updateProgress() {
         progressRow.removeAllViews();
-        progressRow.setContentDescription("第 " + (step + 1) + " 步，共 " + STEP_COUNT + " 步");
-        for (int index = 0; index < STEP_COUNT; index++) {
+        int page = flow.page();
+        progressRow.setContentDescription("第 " + (page + 1) + " 步，共 "
+                + OnboardingFlow.PAGE_COUNT + " 步");
+        for (int index = 0; index < OnboardingFlow.PAGE_COUNT; index++) {
             View bar = new View(this);
             GradientDrawable shape = new GradientDrawable();
             shape.setCornerRadius(dp(3));
-            shape.setColor(index == step ? color(R.color.onboarding_accent)
-                    : index < step ? withAlpha(color(R.color.onboarding_accent), 130)
+            shape.setColor(index == page ? color(R.color.onboarding_accent)
+                    : index < page ? withAlpha(color(R.color.onboarding_accent), 130)
                     : withAlpha(color(R.color.onboarding_outline), 190));
             bar.setBackground(shape);
             LinearLayout.LayoutParams params =
-                    new LinearLayout.LayoutParams(index == step ? dp(30) : dp(18), dp(5));
+                    new LinearLayout.LayoutParams(index == page ? dp(30) : dp(18), dp(5));
             params.leftMargin = dp(3);
             params.rightMargin = dp(3);
             progressRow.addView(bar, params);
@@ -371,7 +357,7 @@ public final class OnboardingActivity extends AppCompatActivity {
 
     private void updateCloseButtonStyle() {
         if (closeButton == null || closeShape == null) return;
-        boolean light = !nightMode() || step == STEP_WELCOME || step == STEP_DONE;
+        boolean light = !nightMode() || flow.isLightSurface();
         int ink = color(light ? R.color.onboarding_light_ink : R.color.onboarding_ink);
         int card = color(light ? R.color.onboarding_light_card : R.color.onboarding_card);
         int outline = color(light
@@ -385,7 +371,7 @@ public final class OnboardingActivity extends AppCompatActivity {
 
     private void updateSystemBarAppearance() {
         if (windowBars == null) return;
-        boolean darkBackground = nightMode() && step != STEP_WELCOME && step != STEP_DONE;
+        boolean darkBackground = nightMode() && !flow.isLightSurface();
         windowBars.setAppearanceLightStatusBars(!darkBackground);
         windowBars.setAppearanceLightNavigationBars(!darkBackground);
     }
@@ -396,41 +382,41 @@ public final class OnboardingActivity extends AppCompatActivity {
                 == android.content.res.Configuration.UI_MODE_NIGHT_YES;
     }
 
-    private View buildStep(int index) {
-        switch (index) {
-            case STEP_TIPS:
+    private View buildStep(OnboardingFlow.Step page) {
+        switch (page) {
+            case TIPS:
                 return buildTipsStep();
-            case STEP_TERMS:
+            case TERMS:
                 return buildTermsStep();
-            case STEP_ENVIRONMENT:
+            case ENVIRONMENT:
                 return buildEnvironmentStep();
-            case STEP_IMPORT:
+            case IMPORT:
                 return buildImportStep();
-            case STEP_ADD:
+            case ADD:
                 return buildAddStep();
-            case STEP_DONE:
+            case DONE:
                 return buildDoneStep();
-            case STEP_WELCOME:
+            case WELCOME:
             default:
                 return buildWelcomeStep();
         }
     }
 
-    private void onStepVisible(int index) {
-        switch (index) {
-            case STEP_WELCOME:
+    private void onStepVisible(OnboardingFlow.Step page) {
+        switch (page) {
+            case WELCOME:
                 welcome.startWelcome();
                 break;
-            case STEP_ENVIRONMENT:
+            case ENVIRONMENT:
                 runEnvironmentCheck();
                 break;
-            case STEP_IMPORT:
+            case IMPORT:
                 refreshBindingState();
                 break;
-            case STEP_ADD:
+            case ADD:
                 refreshAddState();
                 break;
-            case STEP_DONE:
+            case DONE:
                 try {
                     healthAdded = new BandStateRepository(this).isRegistered();
                 } catch (RuntimeException ignored) {
@@ -457,7 +443,7 @@ public final class OnboardingActivity extends AppCompatActivity {
 
         CouiActionButtonView next = arrowPill();
         next.setContentDescription("继续");
-        next.setOnClickListener(view -> showStep(STEP_TIPS, true));
+        next.setOnClickListener(view -> advance());
         FrameLayout.LayoutParams nextParams = new FrameLayout.LayoutParams(
                 dp(160), -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         nextParams.bottomMargin = dp(120);
@@ -487,7 +473,7 @@ public final class OnboardingActivity extends AppCompatActivity {
 
         TextView footer = hintText("以上事项确认无误后即可继续。");
         return page("温馨提示", "请先了解本模块的工作方式与风险", card, null, footer,
-                action("继续", true, () -> showStep(STEP_TERMS, true)));
+                action("继续", true, this::advance));
     }
 
     // ---- terms ----
@@ -510,13 +496,13 @@ public final class OnboardingActivity extends AppCompatActivity {
         TextView footer = hintText("点击「同意并继续」即表示你已阅读并同意以上协议。");
         LinearLayout choices = horizontalActions(
                 action("退出", false, this::finish),
-                action("同意并继续", true, () -> showStep(STEP_ENVIRONMENT, true)));
+                action("同意并继续", true, this::advance));
         return page("用户协议", "了解此模块的相关信息和须知", card, null, footer, choices);
     }
 
     private void showTermsDialog() {
         TextView body = new TextView(this);
-        body.setText(TERMS);
+        body.setText(termsText());
         body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         body.setTextColor(color(R.color.onboarding_muted));
         body.setLineSpacing(dp(4), 1.35f);
@@ -534,8 +520,18 @@ public final class OnboardingActivity extends AppCompatActivity {
                 .setView(host)
                 .setNegativeButton("关闭", null)
                 .setPositiveButton("同意并继续",
-                        (dialog, which) -> showStep(STEP_ENVIRONMENT, true))
+                        (dialog, which) -> advance())
                 .show();
+    }
+
+    private String termsText() {
+        try (Scanner scanner = new Scanner(getResources().openRawResource(R.raw.terms),
+                StandardCharsets.UTF_8)) {
+            scanner.useDelimiter("\\A");
+            return scanner.hasNext() ? scanner.next() : "";
+        } catch (RuntimeException unavailable) {
+            return "使用本模块前，请阅读并同意开源许可与服务条款。";
+        }
     }
 
     // ---- environment ----
@@ -567,14 +563,14 @@ public final class OnboardingActivity extends AppCompatActivity {
                 recheckParams);
 
         environmentHint = hintText("正在读取运行环境…");
-        environmentPrimary = action("继续", true, () -> showStep(STEP_IMPORT, true));
-        environmentPrimary.setEnabled(false);
+        environmentPrimary = action("继续", true, this::advance);
+        environmentPrimary.setEnabled(flow.canContinue(false, replay));
         return page("运行环境", "Root 授权后即可继续；模块状态来自目标应用的加载回执",
                 card, extra, environmentHint, environmentPrimary);
     }
 
     private void runEnvironmentCheck() {
-        if (checkingEnvironment || step != STEP_ENVIRONMENT) return;
+        if (checkingEnvironment || !flow.is(OnboardingFlow.Step.ENVIRONMENT)) return;
         checkingEnvironment = true;
         rootReady = false;
         lspStatus = null;
@@ -599,7 +595,7 @@ public final class OnboardingActivity extends AppCompatActivity {
                 if (isFinishing() || isDestroyed()) return;
                 checkingEnvironment = false;
                 stopPulse();
-                if (step != STEP_ENVIRONMENT) return;
+                if (!flow.is(OnboardingFlow.Step.ENVIRONMENT)) return;
                 rootReady = root;
                 lspStatus = lsp;
                 renderEnvironment();
@@ -637,7 +633,7 @@ public final class OnboardingActivity extends AppCompatActivity {
             environmentHint.setText("启动小米运动健康、OPPO 健康或设备空间后，"
                     + "这里会显示实际加载回执。");
         }
-        environmentPrimary.setEnabled(rootReady);
+        environmentPrimary.setEnabled(flow.canContinue(rootReady, replay));
     }
 
     private void renderModuleStatus(LsposedEnvironment.Status status) {
@@ -688,7 +684,8 @@ public final class OnboardingActivity extends AppCompatActivity {
         importHint = hintText("需先在小米运动健康完成配对并登录。导入中断时可以重试。");
         importPrimary = action("导入绑定", true, this::confirmImport);
         LinearLayout choices = horizontalActions(
-                action("稍后导入", false, () -> showStep(STEP_DONE, true)),
+                action("稍后导入", false,
+                        () -> navigate(OnboardingFlow.Step.DONE.ordinal())),
                 importPrimary);
         return page("导入绑定", "从本机小米运动健康读取手环密钥", card, extra, importHint,
                 choices);
@@ -715,7 +712,7 @@ public final class OnboardingActivity extends AppCompatActivity {
             if (importHint != null) importHint.setText("绑定已保存，可以继续。");
             importPrimary.setText("继续");
             importPrimary.setEnabled(true);
-            importPrimary.setOnClickListener(view -> showStep(STEP_ADD, true));
+            importPrimary.setOnClickListener(view -> advance());
         } else {
             importState.setText("待导入");
             importState.setTextColor(color(R.color.onboarding_error));
@@ -733,7 +730,7 @@ public final class OnboardingActivity extends AppCompatActivity {
     private void confirmImport() {
         if (importing) return;
         if (bindingReady) {
-            showStep(STEP_ADD, true);
+            advance();
             return;
         }
         CouiConfirmDialog.show(this,
@@ -799,8 +796,9 @@ public final class OnboardingActivity extends AppCompatActivity {
             refreshBindingState();
             importHint.setText("绑定已保存，正在进入添加到健康…");
             main.postDelayed(() -> {
-                if (!isFinishing() && !isDestroyed() && step == STEP_IMPORT) {
-                    showStep(STEP_ADD, true);
+                if (!isFinishing() && !isDestroyed()
+                        && flow.is(OnboardingFlow.Step.IMPORT)) {
+                    advance();
                 }
             }, 450L);
             return;
@@ -873,7 +871,8 @@ public final class OnboardingActivity extends AppCompatActivity {
         addHint = hintText("添加后会出现在设备空间与 OPPO 健康，也可以稍后在主页完成。");
         addPrimary = action("添加并接管", true, this::startAddToHealth);
         LinearLayout choices = horizontalActions(
-                action("跳过", false, () -> showStep(STEP_DONE, true)),
+                action("跳过", false,
+                        () -> navigate(OnboardingFlow.Step.DONE.ordinal())),
                 addPrimary);
         return page("添加到健康", "绑定已保存，可以把这只手环交给桥接接管", card, extra, addHint,
                 choices);
@@ -903,7 +902,7 @@ public final class OnboardingActivity extends AppCompatActivity {
             addDetail.setText(bindingModel.isBlank() ? "本机手环" : bindingModel);
             addPrimary.setText("继续");
             addPrimary.setEnabled(true);
-            addPrimary.setOnClickListener(view -> showStep(STEP_DONE, true));
+            addPrimary.setOnClickListener(view -> advance());
             addHint.setText("已添加到健康，可以继续。");
         } else {
             addState.setText("待添加");
@@ -920,11 +919,11 @@ public final class OnboardingActivity extends AppCompatActivity {
     private void startAddToHealth() {
         if (addingToHealth) return;
         if (healthAdded) {
-            showStep(STEP_DONE, true);
+            advance();
             return;
         }
         if (!bindingReady) {
-            showStep(STEP_DONE, true);
+            advance();
             return;
         }
         if (!isUnlocked()) {
@@ -978,11 +977,12 @@ public final class OnboardingActivity extends AppCompatActivity {
                     addDetail.setText(bindingModel.isBlank() ? "本机手环" : bindingModel);
                     addPrimary.setText("继续");
                     addPrimary.setEnabled(true);
-                    addPrimary.setOnClickListener(view -> showStep(STEP_DONE, true));
+                    addPrimary.setOnClickListener(view -> advance());
                     addHint.setText("已添加到健康，正在连接手环。");
                     main.postDelayed(() -> {
-                        if (!isFinishing() && !isDestroyed() && step == STEP_ADD) {
-                            showStep(STEP_DONE, true);
+                        if (!isFinishing() && !isDestroyed()
+                                && flow.is(OnboardingFlow.Step.ADD)) {
+                            advance();
                         }
                     }, 700L);
                 } else {
@@ -1124,7 +1124,7 @@ public final class OnboardingActivity extends AppCompatActivity {
     }
 
     private void finishOnboarding() {
-        if (replay) {
+        if (!flow.marksDoneOnFinish(replay)) {
             finish();
             return;
         }
@@ -1399,11 +1399,16 @@ public final class OnboardingActivity extends AppCompatActivity {
 
     @Override protected void onResume() {
         super.onResume();
-        if (step == STEP_WELCOME) welcome.resume();
-        if (step == STEP_ENVIRONMENT) runEnvironmentCheck();
-        if (step == STEP_IMPORT) refreshBindingState();
-        if (step == STEP_ADD) refreshAddState();
-        if (step == STEP_DONE && doneVideo != null) doneVideo.resume();
+        if (betaExpiryShown) return;
+        if (BetaExpiryUi.block(this)) {
+            betaExpiryShown = true;
+            return;
+        }
+        if (flow.is(OnboardingFlow.Step.WELCOME)) welcome.resume();
+        if (flow.is(OnboardingFlow.Step.ENVIRONMENT)) runEnvironmentCheck();
+        if (flow.is(OnboardingFlow.Step.IMPORT)) refreshBindingState();
+        if (flow.is(OnboardingFlow.Step.ADD)) refreshAddState();
+        if (flow.is(OnboardingFlow.Step.DONE) && doneVideo != null) doneVideo.resume();
     }
 
     @Override protected void onPause() {
@@ -1423,6 +1428,6 @@ public final class OnboardingActivity extends AppCompatActivity {
 
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        out.putInt("step", step);
+        out.putInt("step", flow.page());
     }
 }

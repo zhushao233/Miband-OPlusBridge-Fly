@@ -7,6 +7,7 @@ import androidx.annotation.NonNull;
 import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
 import io.github.zhushao233.mibandoplusbridge.fly.HostIdentity;
+import io.github.zhushao233.mibandoplusbridge.fly.data.BetaPolicy;
 import io.github.zhushao233.mibandoplusbridge.fly.hook.xposed.HookRuntime;
 import io.github.zhushao233.mibandoplusbridge.fly.hook.xposed.XC_MethodHook;
 import io.github.zhushao233.mibandoplusbridge.fly.hook.xposed.XposedHelpers;
@@ -127,6 +128,10 @@ public final class EntryPoint extends XposedModule {
      * hooks wait for {@code Application.attach}. After a hot reload the saved context is used directly.
      */
     private void dispatch(Target load) {
+        if (BetaPolicy.expired()) {
+            probe("BETA_EXPIRED pkg=" + load.packageName);
+            return;
+        }
         String process = processName;
         if (load.context != null) reportLoaded(load, load.context);
         if (HostIdentity.MI_PACKAGE.equals(load.packageName)

@@ -43,6 +43,7 @@ import com.itos.coui.host.CouiConfirmDialog;
 import com.itos.coui.host.CouiMenuRowView;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BandCatalog;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BandStateRepository;
+import io.github.zhushao233.mibandoplusbridge.fly.data.BetaPolicy;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BindingStore;
 import io.github.zhushao233.mibandoplusbridge.fly.data.HealthRecordStore;
 import io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs;
@@ -57,6 +58,7 @@ import io.github.zhushao233.mibandoplusbridge.fly.notify.SleepProtectionSchedule
 import io.github.zhushao233.mibandoplusbridge.fly.protocol.SppDiagnosticClient;
 import io.github.zhushao233.mibandoplusbridge.fly.service.BandLiveService;
 import io.github.zhushao233.mibandoplusbridge.fly.service.OwnershipController;
+import io.github.zhushao233.mibandoplusbridge.fly.ui.BetaExpiryUi;
 import io.github.zhushao233.mibandoplusbridge.fly.ui.BridgeScreen;
 import io.github.zhushao233.mibandoplusbridge.fly.ui.BridgeScreen.PageTransition;
 import io.github.zhushao233.mibandoplusbridge.fly.ui.BridgeScreen.StepState;
@@ -86,6 +88,7 @@ public final class MainActivity extends AppCompatActivity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private static final int BLUETOOTH_PERMISSION = 1;
     private static final int CALL_PERMISSIONS = 2;
+    private static final int LOCATION_PERMISSION = 3;
     private static final String UPSTREAM_PACKAGE = "io.github.miam1ku.mibandoplusbridge";
     private static final String NOTICE_PREFS = "notices";
     private static final String UPSTREAM_DISMISSED = "upstreamDuplicateDismissed";
@@ -170,6 +173,7 @@ public final class MainActivity extends AppCompatActivity {
     private BridgeScreen.ActionRow bindingRestore;
 
     private TextView debugStatus;
+    private BridgeScreen.ToggleRow gpsRelayRow;
     private MiuixBasicView nearbyRow;
     private MiuixBasicView autoStartRow;
 
@@ -187,6 +191,8 @@ public final class MainActivity extends AppCompatActivity {
     private boolean syncReceiverRegistered;
     private String manualSyncRequestId = "";
     private Change pendingPermission;
+    private boolean pendingGpsRelayEnable;
+    private boolean betaExpiryShown;
 
     static boolean openProfileAfterRestore(Change change, boolean restored) {
         return restored && change == Change.RESTORE;
@@ -233,7 +239,9 @@ public final class MainActivity extends AppCompatActivity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        if (state == null && OnboardingState.shouldShow(this)) {
+        betaExpiryShown = BetaExpiryUi.block(this);
+        if (betaExpiryShown) return;
+        if (OnboardingState.shouldShow(this)) {
             startActivity(new Intent(this, OnboardingActivity.class));
             finish();
             return;
@@ -383,7 +391,7 @@ public final class MainActivity extends AppCompatActivity {
     private void dismissUpstreamNotice() {
         LocalPrefs.open(this, NOTICE_PREFS).edit()
                 .putBoolean(UPSTREAM_DISMISSED, true)
-                .commit();
+                .apply();
         setShown(upstreamNotice, false);
     }
 
@@ -892,6 +900,32 @@ public final class MainActivity extends AppCompatActivity {
                     .setNegativeButton("取消", null)
                     .setPositiveButton("开始采集", (dialog, which) -> action("openCapture", null, debugStatus))
                     .show());
+            gpsRelayRow = debugPage.switchRow(protocol, "GPS 中继",
+                    "手环进入运动就绪页后把手机定位发送给手环，恢复 GNSS、实时配速和距离。");
+            gpsRelayRow.setChecked(BandLiveService.gpsRelayEnabled(this)
+                    && hasPreciseLocation());
+            gpsRelayRow.setOnStateChangeListener(checked -> {
+                if (!checked) {
+                    BandLiveService.setGpsRelayEnabled(this, false);
+                    showStatus("GPS 中继已关闭。");
+                    return true;
+                }
+                if (!hasPreciseLocation()) {
+                    pendingGpsRelayEnable = true;
+                    requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATION_PERMISSION);
+                    return false;
+                }
+                BandLiveService.ensureProcess(this);
+                BandLiveService.setGpsRelayEnabled(this, true);
+                showStatus("GPS 中继已开启，手表运动会使用手机定位。");
+                return true;
+            });
+            debugPage.caption("就绪页和运动中每秒发送一次手机定位；耗电会增加，暂停时保持定位，结束或断连后停止。"
+                    + "锁屏运动时，请把本应用的位置权限设为「始终允许」。");
+            if (BetaPolicy.hasDeadline()) {
+                debugPage.caption("当前公测版本有效期至北京时间 " + BetaPolicy.EXPIRES_TEXT + "。");
+            }
         }
 
         debugPage.heading("状态");
@@ -1554,6 +1588,12 @@ public final class MainActivity extends AppCompatActivity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (betaExpiryShown) return;
+        if (BetaExpiryUi.block(this)) {
+            betaExpiryShown = true;
+            return;
+        }
+        BandLiveService.refreshGpsRelayForeground(this);
         refreshNotices();
         refreshTools();
         refreshPermissionRows();
@@ -1603,7 +1643,7 @@ public final class MainActivity extends AppCompatActivity {
         LocalPrefs notices = LocalPrefs.open(this, NOTICE_PREFS);
         boolean upstreamInstalled = HostIdentity.installed(this, UPSTREAM_PACKAGE);
         if (!upstreamInstalled && notices.has(UPSTREAM_DISMISSED)) {
-            notices.edit().remove(UPSTREAM_DISMISSED).commit();
+            notices.edit().remove(UPSTREAM_DISMISSED).apply();
         }
         setShown(upstreamNotice,
                 upstreamInstalled && !notices.getBoolean(UPSTREAM_DISMISSED, false));
@@ -2019,6 +2059,21 @@ public final class MainActivity extends AppCompatActivity {
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == LOCATION_PERMISSION) {
+            boolean pending = pendingGpsRelayEnable;
+            pendingGpsRelayEnable = false;
+            boolean granted = hasPreciseLocation();
+            if (gpsRelayRow != null) gpsRelayRow.setChecked(granted && pending);
+            if (granted && pending) {
+                BandLiveService.ensureProcess(this);
+                BandLiveService.setGpsRelayEnabled(this, true);
+                showStatus("GPS 中继已开启，手表运动会使用手机定位。");
+            } else if (pending) {
+                BandLiveService.setGpsRelayEnabled(this, false);
+                showStatus("选择精确位置后才能发送定位。");
+            }
+            return;
+        }
         if (requestCode == CALL_PERMISSIONS) {
             BandLiveService.refreshNotificationSettings(this);
             return;
@@ -2061,6 +2116,11 @@ public final class MainActivity extends AppCompatActivity {
 
     private boolean hasBluetoothPermission() {
         return checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasPreciseLocation() {
+        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
     }
 
     private boolean needsOfficialRestore() {

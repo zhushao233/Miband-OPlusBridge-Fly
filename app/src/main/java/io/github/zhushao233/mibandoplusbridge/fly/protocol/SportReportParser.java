@@ -81,6 +81,8 @@ public final class SportReportParser {
         Integer jumps = narrow(values.get("totalJumps"));
         Integer heart = narrow(values.get("avgHeartRate"));
         if (heart != null && (heart < 1 || heart > 250)) heart = null;
+        Integer avgCadence = cadence(values.get("avgCadence"));
+        Integer maxCadence = cadence(values.get("maxCadence"));
         Integer moving = narrow(duration);
         if (moving != null && (moving < 1 || moving > 48 * 3600)) moving = null;
         Integer bestPace = narrow(values.get("bestPace"));
@@ -89,7 +91,7 @@ public final class SportReportParser {
         if (mapped.mode != 3) bestPace = null;
         Integer reps = mapped.repsAreJumps ? jumps : steps;
         return new Session(mapped.mode, mapped.name, start, end, calories, distance, reps, heart,
-                moving, bestPace);
+                moving, bestPace, avgCadence, maxCadence);
     }
 
     private static Integer first(Map<String, Long> values, String primary, String fallback) {
@@ -99,6 +101,11 @@ public final class SportReportParser {
 
     private static Integer narrow(Long value) {
         if (value == null || value < 0 || value > Integer.MAX_VALUE) return null;
+        return value.intValue();
+    }
+
+    private static Integer cadence(Long value) {
+        if (value == null || value < 1 || value > 300) return null;
         return value.intValue();
     }
 
@@ -176,9 +183,14 @@ public final class SportReportParser {
         final Integer duration;
         /** Fastest pace in seconds per kilometre. Null when it is missing or implausible. */
         final Integer bestPace;
+        /** Average cadence in steps per minute. Null when it is missing or implausible. */
+        final Integer avgCadence;
+        /** Maximum cadence in steps per minute. Null when it is missing or implausible. */
+        final Integer maxCadence;
 
         Session(int mode, String name, long startMs, long endMs, Integer calories, Integer distance,
-                Integer reps, Integer heart, Integer duration, Integer bestPace) {
+                Integer reps, Integer heart, Integer duration, Integer bestPace,
+                Integer avgCadence, Integer maxCadence) {
             this.mode = mode;
             this.name = name;
             this.startMs = startMs;
@@ -189,6 +201,8 @@ public final class SportReportParser {
             this.heart = heart;
             this.duration = duration;
             this.bestPace = bestPace;
+            this.avgCadence = avgCadence;
+            this.maxCadence = maxCadence;
         }
     }
 

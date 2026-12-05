@@ -57,6 +57,16 @@ public final class LocalPrefsFileTest {
         assertFalse(stored.present);
     }
 
+    @Test public void applyCreatesAMissingFileBeforeReturning() {
+        Context context = testContext(folder.getRoot());
+        LocalPrefs prefs = LocalPrefs.open(context, "notice");
+        prefs.edit().putBoolean("dismissed", true).apply();
+
+        File file = new File(folder.getRoot(), "notice.json");
+        assertTrue("first apply must not leave the file for the background thread", file.isFile());
+        assertTrue(LocalPrefs.open(context, "notice").getBoolean("dismissed", false));
+    }
+
     @Test public void cachesParsedSnapshotAcrossReadsAndUpdatesOnCommit() throws Exception {
         Context context = testContext(folder.getRoot());
         LocalPrefs prefs = LocalPrefs.open(context, "band-state");

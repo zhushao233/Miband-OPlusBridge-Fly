@@ -17,6 +17,10 @@ import io.github.zhushao233.mibandoplusbridge.fly.integration.ModuleStatusProvid
  * swallowed: environment diagnostics must never affect the hook that is being installed.</p>
  */
 public final class ModuleStatusReporter {
+    /**
+     * 宿主进程内的常驻单线程。宿主进程退出时随之回收，不主动关闭；
+     * 回执投递必须串行，避免多个 hook 同时写 provider。
+     */
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(task -> {
         Thread thread = new Thread(task, "oplus-module-status");
         thread.setDaemon(true);

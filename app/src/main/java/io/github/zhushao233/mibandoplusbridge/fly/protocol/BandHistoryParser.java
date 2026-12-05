@@ -664,9 +664,10 @@ public final class BandHistoryParser {
                     session.startMs, session.endMs, session.mode, null, timezone, "continuous", false,
                     sourceFingerprint(kind, session.startMs, session.endMs, session.mode, timezone,
                             "continuous", false, null, session.calories, session.distance, null,
-                            session.reps, session.heart, session.duration, session.bestPace, null),
+                            session.reps, session.heart, session.duration, session.bestPace,
+                            session.avgCadence, session.maxCadence, null),
                     session.calories, session.distance, null, session.reps, session.heart,
-                    session.duration, session.bestPace, null);
+                    session.duration, session.bestPace, session.avgCadence, session.maxCadence, null);
         } catch (IllegalArgumentException failure) {
             String status = failure.getMessage();
             if (status != null && status.matches("[A-Z][A-Z0-9_]{0,80}")) throw new SemanticException(status);
@@ -733,6 +734,14 @@ public final class BandHistoryParser {
             String timezone, String mode, boolean complete, Integer stage,
             Integer calories, Integer distance, Integer moveAbout, Integer reps, Integer heart,
             Integer duration, Integer bestPace, String track) {
+        return sourceFingerprint(kind, start, end, value, timezone, mode, complete, stage,
+                calories, distance, moveAbout, reps, heart, duration, bestPace, null, null, track);
+    }
+
+    private String sourceFingerprint(String kind, long start, long end, Number value,
+            String timezone, String mode, boolean complete, Integer stage,
+            Integer calories, Integer distance, Integer moveAbout, Integer reps, Integer heart,
+            Integer duration, Integer bestPace, Integer avgCadence, Integer maxCadence, String track) {
         digest.reset();
         digest.update(identityBytes);
         digest.update((byte) 0);
@@ -755,11 +764,14 @@ public final class BandHistoryParser {
             updateLong(distance == null ? -1 : distance);
             updateLong(moveAbout == null ? -1 : moveAbout);
         }
-        if (reps != null || heart != null || duration != null || bestPace != null) {
+        if (reps != null || heart != null || duration != null || bestPace != null
+                || avgCadence != null || maxCadence != null) {
             updateLong(reps == null ? -1 : reps);
             updateLong(heart == null ? -1 : heart);
             updateLong(duration == null ? -1 : duration);
             updateLong(bestPace == null ? -1 : bestPace);
+            updateLong(avgCadence == null ? -1 : avgCadence);
+            updateLong(maxCadence == null ? -1 : maxCadence);
         }
         if (track != null) updateAscii(track);
         return HexFormat.of().formatHex(digest.digest());
@@ -972,7 +984,8 @@ public final class BandHistoryParser {
     public static final class Measurement {
         private static final Set<String> FIELDS = Set.of("recordId", "deviceId", "kind", "startMs",
                 "endMs", "value", "stage", "timezone", "measurementMode", "complete", "sourceFingerprint",
-                "calories", "distance", "moveAbout", "reps", "heart", "duration", "bestPace", "track");
+                "calories", "distance", "moveAbout", "reps", "heart", "duration", "bestPace",
+                "avgCadence", "maxCadence", "track");
 
         public final String recordId;
         public final String deviceId;
@@ -996,6 +1009,10 @@ public final class BandHistoryParser {
         public final Integer duration;
         /** Fastest pace in seconds per kilometre. Null except on a ride summary. */
         public final Integer bestPace;
+        /** Average cadence in steps per minute. Null when the summary did not carry one. */
+        public final Integer avgCadence;
+        /** Maximum cadence in steps per minute. Null when the summary did not carry one. */
+        public final Integer maxCadence;
         /** OPPO band track payload. Null except on a GPS file. */
         public final String track;
 
@@ -1004,6 +1021,17 @@ public final class BandHistoryParser {
                 String measurementMode, boolean complete, String fingerprint,
                 Integer calories, Integer distance, Integer moveAbout, Integer reps, Integer heart,
                 Integer duration, Integer bestPace, String track) {
+            this(recordId, deviceId, kind, startMs, endMs, value, stage, timezone,
+                    measurementMode, complete, fingerprint, calories, distance, moveAbout, reps,
+                    heart, duration, bestPace, null, null, track);
+        }
+
+        private Measurement(String recordId, String deviceId, String kind, long startMs,
+                long endMs, Number value, Integer stage, String timezone,
+                String measurementMode, boolean complete, String fingerprint,
+                Integer calories, Integer distance, Integer moveAbout, Integer reps, Integer heart,
+                Integer duration, Integer bestPace, Integer avgCadence, Integer maxCadence,
+                String track) {
             if (fingerprint == null || fingerprint.length() != 64) {
                 throw new IllegalArgumentException("INVALID_SOURCE_FINGERPRINT");
             }
@@ -1031,13 +1059,15 @@ public final class BandHistoryParser {
             this.heart = heart;
             this.duration = duration;
             this.bestPace = bestPace;
+            this.avgCadence = avgCadence;
+            this.maxCadence = maxCadence;
             this.track = track;
         }
 
         public HealthRecord toRecord(int revision) {
             return new HealthRecord(recordId, deviceId, kind, startMs, endMs, value, stage,
                     revision, timezone, measurementMode, complete, calories, distance, moveAbout,
-                    reps, heart, duration, bestPace, track);
+                    reps, heart, duration, bestPace, avgCadence, maxCadence, track);
         }
 
         public JSONObject toJson() {
@@ -1061,6 +1091,8 @@ public final class BandHistoryParser {
                 if (heart != null) json.put("heart", heart);
                 if (duration != null) json.put("duration", duration);
                 if (bestPace != null) json.put("bestPace", bestPace);
+                if (avgCadence != null) json.put("avgCadence", avgCadence);
+                if (maxCadence != null) json.put("maxCadence", maxCadence);
                 if (track != null) json.put("track", track);
             } catch (JSONException e) {
                 throw new IllegalStateException("MEASUREMENT_SERIALIZATION_FAILED", e);
@@ -1093,6 +1125,7 @@ public final class BandHistoryParser {
                     optional(json, "calories"), optional(json, "distance"), optional(json, "moveAbout"),
                     optional(json, "reps"), optional(json, "heart"), optional(json, "duration"),
                     optional(json, "bestPace"),
+                    optional(json, "avgCadence"), optional(json, "maxCadence"),
                     json.has("track") && !json.isNull("track") ? json.getString("track") : null);
             result.toRecord(1); // Apply the same measurement validity rules as persisted records.
             return result;

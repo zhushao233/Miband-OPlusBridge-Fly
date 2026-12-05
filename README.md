@@ -28,6 +28,25 @@
   还可识别闹钟、音乐、查找手机等手环指令。
 - **界面**：ColorOS 17「凝光视效」底栏与模糊顶栏、大标题随滚动折叠、越界回弹；
   可在 Miuix / Material 主题间切换，跟随系统深色模式。
+- **运动 GPS 中继（实验）**：手环发起健走、跑步等运动时，把手机定位按秒发送给手环，
+  恢复实时配速、距离和轨迹。
+
+## GPS 中继
+
+非独立 GPS 手环通过手机定位获得运动中的配速和距离。调试构建在「设置 → 协议与诊断」
+提供「GPS 中继」开关，默认关闭。
+
+- 需要「精确位置」权限；只给大致位置时手环收不到定位。
+- 手环进入运动就绪页时即开始定位，GNSS 指示与 GO 变色依赖持续发送的定位帧；
+  暂停时按官方行为继续定位，结束或断连后停止。
+- 已在小米手环 9 NFC 健走实测：就绪页 GNSS、GO 变色、运动距离与步频正常；
+  暂停界面下定位帧仍持续，与官方 App 抓包一致；运动结束后 OPPO 健康可显示地图轨迹。
+- 定位以 GPS 为主，同时借助融合定位和网络定位加快首次定位；精度超过 50 米时先不发送。
+- 室内或遮挡严重时可能长时间没有可用定位，请到开阔处等待 GNSS 就绪。
+- 定位期间耗电会增加，实测范围因机型和信号而异。
+- 锁屏或深后台场景受 ColorOS 定位策略影响；若手环运动中配速一直为零，请把本应用的
+  位置权限设为「始终允许」，并在运动前打开一次应用。
+- 与小米运动健康同时连接会争用 SPP，使用时请保持官方 App 暂停。
 
 ## 安装
 
@@ -63,7 +82,7 @@
 相对原始上游，本仓库包含以下已经合入的二次开发：
 
 - **独立发行**：新的 `applicationId`、启动器名称「米系穿戴桥接」（关于页显示全名
-  「米系穿戴桥接·飞跃版」）、版本号 `1.13.9`，更新检查指向本仓库 Releases。
+  「米系穿戴桥接·飞跃版」）、版本号 `1.14.1`，更新检查指向本仓库 Releases。
 - **COUI 界面翻新**（原 fork PR #12，随 1.13.0 合入）：ColorOS 17 风格底栏、模糊顶栏、
   大标题折叠、短页面折叠、越界回弹与跟手位移；`coui/` 为 COUI-Kit 的本地源码 fork。
 - **手环语音助手**（原 fork PR #11，随 1.14.0 合入）：AIVS 指令编解码、Opus 解码与本地语音活动检测、
@@ -76,6 +95,7 @@
 | --- | --- | --- |
 | 包名 | `io.github.miam1ku.mibandoplusbridge` | `io.github.zhushao233.mibandoplusbridge.fly` |
 | 应用名 | 米系穿戴桥接 | 米系穿戴桥接·飞跃版 |
+| 版本号 | 上游版本号 | `1.14.1`（Fly 独立编号，与上游版本不可直接比较） |
 | 数据 | 旧包独立保存 | 新包独立保存，需要重新导入绑定 |
 
 两个包名不同，技术上可以同时安装，但同一时间通常只能有一个模块实例运行。
@@ -99,7 +119,15 @@ git submodule update --init --recursive
 ./gradlew :app:testDebugUnitTest :coui:testDebugUnitTest
 ```
 
-正式构建使用环境变量提供签名：
+限时公测 Debug 构建可传入到期时间戳（Unix 毫秒）。到期后主页、引导页和连接服务会停止：
+
+```bash
+./gradlew :app:assembleDebug -PbetaExpiresAtMs=1796513400000
+```
+
+不传该参数时 `BETA_EXPIRES_AT_MS=0`，构建不受时限控制。
+
+正式构建使用 `signing.properties` 或环境变量提供签名：
 
 ```text
 OPLUSBAND_KEYSTORE
@@ -108,7 +136,11 @@ OPLUSBAND_KEY_ALIAS
 OPLUSBAND_KEY_PASSWORD
 ```
 
-未提供签名环境变量时只能产出未签名的构建结果，不能直接安装。
+`signing.properties` 可填写 `storeFile`、`storePassword`、`keyAlias`、`keyPassword`。
+
+- 无签名配置：`assembleDebug` 仍可构建，APK 使用 Android 默认调试签名。
+- 无签名配置：`assembleRelease` 会失败，并在报错中提示配置方式。
+- 有签名配置：Debug 与 Release 都可构建。
 
 ## 发布
 
@@ -116,8 +148,8 @@ OPLUSBAND_KEY_PASSWORD
 `app-release.apk` 并发布到本仓库的 Releases：
 
 ```bash
-git tag 139-1.15.0-fly.1
-git push origin 139-1.15.0-fly.1
+git tag -a 140-1.14.1 -m "1.14.1（140）"
+git push origin 140-1.14.1
 ```
 
 仓库 Secrets 需要配置：
@@ -146,6 +178,8 @@ git push origin 139-1.15.0-fly.1
   协议对照与部分改编代码，固定版本和文件哈希见 `compat/upstream.json`。
 
 逐项许可与声明位置见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+ColorOS 引导页影音素材的版权与分发说明见
+[THIRD_PARTY_NOTICES.md 的对应小节](THIRD_PARTY_NOTICES.md#coloros-引导页资源)。
 厂商 APK、反编译源码和原生库仅作为研究输入，不随本仓库或 APK 分发。
 
 ## 版权
