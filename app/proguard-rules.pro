@@ -1,3 +1,6 @@
+# Shrink and optimize only; host and generated class names stay readable.
+-dontobfuscate
+
 # libxposed loads this class by name from META-INF/xposed/java_init.list.
 -keep class io.github.zhushao233.mibandoplusbridge.fly.hook.EntryPoint { *; }
 
