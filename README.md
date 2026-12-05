@@ -17,6 +17,11 @@
 - Telegram 频道（版本发布与通知）：[OplusBridge_Fly_Channel](https://t.me/OplusBridge_Fly_Channel)
 - Telegram 交流群（使用与开发讨论）：[OPlusBridge_Fly](https://t.me/OPlusBridge_Fly)
 
+## 社区
+
+- Telegram 频道（版本发布与通知）：[OplusBridge_Fly_Channel](https://t.me/OplusBridge_Fly_Channel)
+- Telegram 交流群（使用与开发讨论）：[OPlusBridge_Fly](https://t.me/OPlusBridge_Fly)
+
 ## 功能
 
 - **设备空间**：绑定、连接状态、电量、上次同步，以及设备详情和「同步剩余项目」。
