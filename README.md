@@ -17,11 +17,6 @@
 - Telegram 频道（版本发布与通知）：[OplusBridge_Fly_Channel](https://t.me/OplusBridge_Fly_Channel)
 - Telegram 交流群（使用与开发讨论）：[OPlusBridge_Fly](https://t.me/OPlusBridge_Fly)
 
-## 社区
-
-- Telegram 频道（版本发布与通知）：[OplusBridge_Fly_Channel](https://t.me/OplusBridge_Fly_Channel)
-- Telegram 交流群（使用与开发讨论）：[OPlusBridge_Fly](https://t.me/OPlusBridge_Fly)
-
 ## 功能
 
 - **设备空间**：绑定、连接状态、电量、上次同步，以及设备详情和「同步剩余项目」。
@@ -150,7 +145,7 @@ OPLUSBAND_KEY_PASSWORD
 ## 发布
 
 推送 `{versionCode}-{versionName}` 或 `v*` 格式的 tag 后，GitHub Actions 会运行测试、构建
-`app-release.apk` 并发布到本仓库的 Releases：
+Debug 与 Release APK，并把两者发布到本仓库的 Releases：
 
 ```bash
 git tag -a 140-1.14.1 -m "1.14.1（140）"
@@ -164,7 +159,8 @@ git push origin 140-1.14.1
 - `OPLUSBAND_KEY_ALIAS`
 - `OPLUSBAND_KEY_PASSWORD`
 
-本仓库不再向上游或 LSPosed 镜像仓库发布。
+发布时会同时构建 `app-debug.apk` 与 `app-release.apk`，两者都会附加到本仓库 Releases；
+签名版 Release 同时同步到 LSPosed Modules Repo。
 
 ## 许可证与第三方
 
