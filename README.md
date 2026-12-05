@@ -11,6 +11,11 @@
 手机通知和来电转到手环，当前播放走 OPPO 健康自己的音乐控制。支持小米手环 8 / 8 Pro / 9 / 9 Pro /
 10 / 10 Pro 及 NFC、活力版；小米手环 11 已实机验证。
 
+## 社区
+
+- Telegram 频道（版本发布与通知）：[OplusBridge_Fly_Channel](https://t.me/OplusBridge_Fly_Channel)
+- Telegram 交流群（使用与开发讨论）：[OPlusBridge_Fly](https://t.me/OPlusBridge_Fly)
+
 ## 功能
 
 - **设备空间**：绑定、连接状态、电量、上次同步，以及设备详情和「同步剩余项目」。
@@ -152,9 +157,6 @@ git push origin 139-1.15.0-fly.1
 「小米」「OPPO」「ColorOS」等名称和标识归其各自权利人所有。
 
 ## 反馈
-
-- Telegram 频道（版本发布与通知）：[OplusBridge_Fly_Channel](https://t.me/OplusBridge_Fly_Channel)
-- Telegram 交流群（使用与开发讨论）：[OPlusBridge_Fly](https://t.me/OPlusBridge_Fly)
 
 请在本仓库的 [Issues](https://github.com/zhushao233/Miband-OPlusBridge-Fly/issues) 反馈问题，
 并注明手环型号、ColorOS 版本、模块版本和复现步骤。涉及日志时请先移除个人信息。
