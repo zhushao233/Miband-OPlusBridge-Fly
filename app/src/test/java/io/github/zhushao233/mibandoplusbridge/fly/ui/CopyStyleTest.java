@@ -118,6 +118,38 @@ public final class CopyStyleTest {
         samples.add(Copy.tileSubtitle(true, true, false, -1));
         samples.add(Copy.tileSubtitle(true, true, true, 50));
         samples.add(Copy.GUIDE);
+        samples.add(Copy.TOOLS_EXTENSIONS);
+        samples.add(Copy.HEALTH_CONNECT_TITLE);
+        samples.add(Copy.HEALTH_CONNECT_SWITCH_SUMMARY);
+        samples.add(Copy.HEALTH_CONNECT_SYNC);
+        samples.add(Copy.HEALTH_CONNECT_NOTE);
+        samples.add(Copy.HEALTH_CONNECT_ENABLED);
+        samples.add(Copy.HEALTH_CONNECT_DISABLED);
+        samples.add(Copy.HEALTH_CONNECT_PERMISSION_HINT);
+        samples.add(Copy.HEALTH_CONNECT_UNAVAILABLE);
+        samples.add(Copy.HEALTH_CONNECT_SAVE_INTERRUPTED);
+        samples.add(Copy.HEALTH_CONNECT_SYNCING);
+        samples.add(Copy.HEALTH_CONNECT_SYNC_BUSY);
+        samples.add(Copy.HEALTH_CONNECT_PRIVACY_TITLE);
+        samples.add(Copy.HEALTH_CONNECT_PRIVACY_DATA_TITLE);
+        samples.add(Copy.HEALTH_CONNECT_PRIVACY_DATA);
+        samples.add(Copy.HEALTH_CONNECT_PRIVACY_CONTROL_TITLE);
+        samples.add(Copy.HEALTH_CONNECT_PRIVACY_CONTROL);
+        samples.add(Copy.BACK);
+        samples.add(Copy.healthConnectSummary(false, false, false, false, 0, 0, ""));
+        samples.add(Copy.healthConnectSummary(true, false, false, false, 0, 0, ""));
+        samples.add(Copy.healthConnectSummary(true, true, false, false, 0, 0, ""));
+        samples.add(Copy.healthConnectSummary(true, true, true, true, 0, 0, ""));
+        samples.add(Copy.healthConnectSummary(true, true, true, false,
+                System.currentTimeMillis(), 24, ""));
+        for (String code : List.of("HEALTH_CONNECT_PERMISSION_REQUIRED", "HEALTH_CONNECT_RATE_LIMIT",
+                "HEALTH_CONNECT_USER_LOCKED", "HEALTH_CONNECT_NO_BINDING",
+                "HEALTH_CONNECT_NO_ACCOUNT", "HEALTH_CONNECT_BUSY",
+                "HEALTH_CONNECT_UNAVAILABLE", "HEALTH_CONNECT_DISABLED", "X")) {
+            samples.add(Copy.healthConnectError(code));
+        }
+        samples.add(Copy.healthConnectResult(true, 24, ""));
+        samples.add(Copy.healthConnectResult(false, 0, "HEALTH_CONNECT_BUSY"));
         for (String sample : samples) {
             if (sample.isEmpty()) continue;
             String hit = firstAvoided(sample);

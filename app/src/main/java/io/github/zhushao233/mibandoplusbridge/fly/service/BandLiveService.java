@@ -1912,6 +1912,9 @@ public final class BandLiveService extends Service {
     private void healthCollectionStatus(String status) {
         getSharedPreferences("live-service", MODE_PRIVATE).edit().putString("healthCollectionStatus", status).apply();
         getContentResolver().notifyChange(io.github.zhushao233.mibandoplusbridge.fly.integration.DeviceCardProvider.URI, null);
+        if ("HEALTH_LOCAL_RECORDS_READY".equals(status)) {
+            HealthConnectSync.requestIfDue(this);
+        }
     }
 
     private void publishSyncEvent(String action, String error, String requestId) {

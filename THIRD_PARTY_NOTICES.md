@@ -17,6 +17,7 @@
 | COUI-Kit（本地源码 fork） | https://github.com/ItosEO/COUI-Kit | MPL-2.0 | `coui/COUI-LICENSE`、`coui/COUI-NOTICE` |
 | Skia 几何代码（随 COUI） | Google / Skia | BSD-3-Clause | `coui/src/main/resources/META-INF/coui-skia-LICENSE` |
 | AndroidX Material Icons（Search） | The Android Open Source Project | Apache-2.0 | `coui/src/main/resources/META-INF/coui-androidx-LICENSE` |
+| Jost 可变字体 | https://github.com/google/fonts/tree/main/ofl/jost | SIL OFL 1.1 | `app/src/main/assets/licenses/Jost-OFL.txt` |
 | Concentus 1.0（Opus 解码） | https://github.com/lostromb/concentus | Opus BSD 风格 | `app/libs/LICENSE-concentus.txt`、`app/libs/README.txt` |
 | Gadgetbridge 参考与改编代码 | https://codeberg.org/Freeyourgadget/Gadgetbridge | AGPL-3.0-or-later | `NOTICE`、`compat/upstream.json` |
 
@@ -46,6 +47,13 @@ Gadgetbridge 的固定提交为 `75f923904f8504b03fabdee0987fd1c269a92278`；
 
 本项目仅在本地演示场景中使用，不主张任何权利；如需分发或商用，
 请替换为你自己的素材。若权利人提出异议，将立即移除上述文件。
+
+## Jost 字体
+
+`app/src/main/res/font/jost.ttf` 来自 Google Fonts 的
+[`google/fonts/ofl/jost`](https://github.com/google/fonts/tree/main/ofl/jost)，
+版权归 The Jost Project Authors 所有，以 SIL Open Font License 1.1 授权。
+许可全文随 APK 放在 `app/src/main/assets/licenses/Jost-OFL.txt`。
 
 ## 第三方资源与商标
 

@@ -3,8 +3,10 @@ package io.github.zhushao233.mibandoplusbridge.fly.protocol;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
 
@@ -19,7 +21,12 @@ public final class SportGpsParser {
     private static final double SPIKE_DUPLICATE_METERS = 0.6;
     private static final long SPIKE_REPLAY_MIN_MS = 5_000L;
     private static final long SPIKE_REPLAY_MAX_MS = 90_000L;
-    private static final long PAUSE_GAP_MS = 5_000L;
+    private static final long PAUSE_GAP_MS = 30_000L;
+    private static final double MAX_PLAUSIBLE_SPEED_MPS = 8.0;
+    private static final long SMOOTH_MAX_GAP_MS = 2_500L;
+    private static final double SMOOTH_SIGMA_SECONDS = 6.0;
+    private static final int SMOOTH_RADIUS = (int) Math.ceil(SMOOTH_SIGMA_SECONDS * 3);
+    private static final double SIMPLIFY_EPSILON_METERS = 0.05;
 
     private SportGpsParser() {}
 
@@ -82,7 +89,8 @@ public final class SportGpsParser {
         if (points.size() < 2) throw unsupported("UNSUPPORTED_SPORT_FILE");
         long start = headerMs > 0 ? headerMs : first;
         long stop = Math.max(start + 1000L, Math.max(last, first));
-        List<double[]> kept = markPauseGaps(downsample(dropReplayedSpikes(points)));
+        List<double[]> cleaned = dropImpossibleJumps(dropReplayedSpikes(points));
+        List<double[]> kept = markPauseGaps(downsample(smoothTrack(cleaned)), pauseGaps(cleaned));
         return new Track(start, stop, kept.size(), payload(kept));
     }
 
@@ -131,26 +139,51 @@ public final class SportGpsParser {
         if (points.size() < 2) throw unsupported("UNSUPPORTED_SPORT_FILE");
         long start = headerMs > 0 ? headerMs : first;
         long stop = Math.max(start + 1000L, Math.max(last, first));
-        List<double[]> kept = markPauseGaps(downsample(dropReplayedSpikes(points)));
+        List<double[]> cleaned = dropImpossibleJumps(dropReplayedSpikes(points));
+        List<double[]> kept = markPauseGaps(downsample(smoothTrack(cleaned)), pauseGaps(cleaned));
         return new Track(start, stop, kept.size(), payload(kept));
     }
 
     /**
      * Drops a single point that exactly repeats a point 5-90 seconds earlier while both
      * neighbours are far away. The band occasionally writes a stale location frame; the
-     * result is a visible out-and-back spike and an inflated path length.
+     * result is a visible out-and-back spike and an inflated path length. Frames that
+     * share a timestamp are collapsed first, because the band often writes the current
+     * fix and the replayed fix with the same second.
      */
     static List<double[]> dropReplayedSpikes(List<double[]> points) {
-        if (points.size() < 3) return points;
-        List<double[]> kept = new ArrayList<>(points.size());
-        for (int i = 0; i < points.size(); i++) {
-            if (i > 0 && i + 1 < points.size()
-                    && distanceMeters(points.get(i - 1), points.get(i)) > SPIKE_MIN_METERS
-                    && distanceMeters(points.get(i), points.get(i + 1)) > SPIKE_MIN_METERS
-                    && repeatsEarlierPoint(points, i)) {
+        List<double[]> unique = dropDuplicateTimestamps(points);
+        if (unique.size() < 3) return unique;
+        List<double[]> kept = new ArrayList<>(unique.size());
+        for (int i = 0; i < unique.size(); i++) {
+            if (i > 0 && i + 1 < unique.size()
+                    && distanceMeters(unique.get(i - 1), unique.get(i)) > SPIKE_MIN_METERS
+                    && distanceMeters(unique.get(i), unique.get(i + 1)) > SPIKE_MIN_METERS
+                    && repeatsEarlierPoint(unique, i)) {
                 continue;
             }
-            kept.add(points.get(i));
+            kept.add(unique.get(i));
+        }
+        return kept;
+    }
+
+    /**
+     * Keeps one fix per second. When the band writes two positions for the same second,
+     * the one closest to the previous distinct second is the live fix; the other is a
+     * replayed old position that would otherwise survive as a spike.
+     */
+    static List<double[]> dropDuplicateTimestamps(List<double[]> points) {
+        if (points == null || points.size() < 2) return points;
+        List<double[]> kept = new ArrayList<>(points.size());
+        for (double[] point : points) {
+            if (kept.isEmpty() || (long) point[2] != (long) kept.get(kept.size() - 1)[2]) {
+                kept.add(point);
+                continue;
+            }
+            double[] reference = kept.size() > 1 ? kept.get(kept.size() - 2) : kept.get(kept.size() - 1);
+            if (distanceMeters(point, reference) < distanceMeters(kept.get(kept.size() - 1), reference)) {
+                kept.set(kept.size() - 1, point);
+            }
         }
         return kept;
     }
@@ -166,6 +199,142 @@ public final class SportGpsParser {
             }
         }
         return false;
+    }
+
+    /**
+     * Removes fixes that would move faster than a band workout can. A stale fix that is
+     * not an exact replay still produces an isolated 20-60 metre jump; measuring each
+     * point against the last kept one removes the whole excursion. The first point after
+     * a workout pause starts a new segment and is always kept.
+     */
+    static List<double[]> dropImpossibleJumps(List<double[]> points) {
+        if (points == null || points.size() < 2) return points;
+        List<double[]> kept = new ArrayList<>(points.size());
+        for (double[] point : points) {
+            if (kept.isEmpty()) {
+                kept.add(point);
+                continue;
+            }
+            double[] previous = kept.get(kept.size() - 1);
+            long gapMs = (long) (point[2] - previous[2]);
+            if (gapMs <= 0) continue;
+            if (gapMs > PAUSE_GAP_MS) {
+                kept.add(point);
+                continue;
+            }
+            double speed = distanceMeters(previous, point) / (gapMs / 1000.0d);
+            if (speed > MAX_PLAUSIBLE_SPEED_MPS) continue;
+            kept.add(point);
+        }
+        return kept;
+    }
+
+    /**
+     * Removes the one-second GPS zigzag before the map draws the polyline. A Gaussian
+     * low-pass keeps the broad route while averaging the float coordinate grid; the
+     * smoothed samples stay dense so straight roads render as lines rather than stairs.
+     * Each pause or irregular sampling gap starts a new segment, so smoothing never drags
+     * a point across missing data. Timestamps, speed and pause state stay unchanged.
+     */
+    static List<double[]> smoothTrack(List<double[]> points) {
+        if (points == null || points.size() < 3) return points;
+        List<double[]> smoothed = new ArrayList<>(points.size());
+        int start = 0;
+        while (start < points.size()) {
+            int end = start + 1;
+            while (end < points.size()
+                    && (long) (points.get(end)[2] - points.get(end - 1)[2]) <= SMOOTH_MAX_GAP_MS) {
+                end++;
+            }
+            smoothed.addAll(simplifySegment(smoothSegment(points, start, end)));
+            start = end;
+        }
+        return smoothed;
+    }
+
+    private static List<double[]> smoothSegment(List<double[]> points, int start, int end) {
+        List<double[]> smoothed = new ArrayList<>(end - start);
+        for (int i = start; i < end; i++) {
+            double[] point = points.get(i);
+            if (i == start || i + 1 == end) {
+                smoothed.add(point);
+                continue;
+            }
+            double latitude = 0;
+            double longitude = 0;
+            double weight = 0;
+            for (int index = Math.max(start, i - SMOOTH_RADIUS);
+                    index <= Math.min(end - 1, i + SMOOTH_RADIUS); index++) {
+                double seconds = (points.get(index)[2] - point[2]) / 1000.0d;
+                if (Math.abs(seconds) > SMOOTH_RADIUS) continue;
+                double current = Math.exp(-0.5d * seconds * seconds
+                        / (SMOOTH_SIGMA_SECONDS * SMOOTH_SIGMA_SECONDS));
+                latitude += points.get(index)[0] * current;
+                longitude += points.get(index)[1] * current;
+                weight += current;
+            }
+            double[] result = point.clone();
+            result[0] = latitude / weight;
+            result[1] = longitude / weight;
+            smoothed.add(result);
+        }
+        return smoothed;
+    }
+
+    /**
+     * Douglas-Peucker in local metres. Only duplicate or nearly duplicate points go; the
+     * smoothed curve is kept dense so the map draws continuous bends instead of chords
+     * with visible corners.
+     */
+    private static List<double[]> simplifySegment(List<double[]> points) {
+        if (points.size() < 3) return points;
+        boolean[] keep = new boolean[points.size()];
+        keep[0] = true;
+        keep[points.size() - 1] = true;
+        Deque<int[]> stack = new ArrayDeque<>();
+        stack.push(new int[] {0, points.size() - 1});
+        double scale = Math.cos(Math.toRadians(points.get(0)[0]));
+        while (!stack.isEmpty()) {
+            int[] range = stack.pop();
+            int first = range[0];
+            int last = range[1];
+            double ax = xMeters(points.get(first), points.get(0), scale);
+            double ay = yMeters(points.get(first), points.get(0));
+            double dx = xMeters(points.get(last), points.get(0), scale) - ax;
+            double dy = yMeters(points.get(last), points.get(0)) - ay;
+            double line = Math.hypot(dx, dy);
+            double farthest = -1;
+            int farthestIndex = -1;
+            for (int i = first + 1; i < last; i++) {
+                double px = xMeters(points.get(i), points.get(0), scale);
+                double py = yMeters(points.get(i), points.get(0));
+                double distance = line < 1e-9d
+                        ? Math.hypot(px - ax, py - ay)
+                        : Math.abs(dx * (ay - py) - dy * (ax - px)) / line;
+                if (distance > farthest) {
+                    farthest = distance;
+                    farthestIndex = i;
+                }
+            }
+            if (farthest > SIMPLIFY_EPSILON_METERS && farthestIndex > first) {
+                keep[farthestIndex] = true;
+                stack.push(new int[] {first, farthestIndex});
+                stack.push(new int[] {farthestIndex, last});
+            }
+        }
+        List<double[]> simplified = new ArrayList<>(points.size());
+        for (int i = 0; i < points.size(); i++) {
+            if (keep[i]) simplified.add(points.get(i));
+        }
+        return simplified;
+    }
+
+    private static double xMeters(double[] point, double[] origin, double scale) {
+        return (point[1] - origin[1]) * 111_320d * scale;
+    }
+
+    private static double yMeters(double[] point, double[] origin) {
+        return (point[0] - origin[0]) * 110_540d;
     }
 
     private static double distanceMeters(double[] a, double[] b) {
@@ -193,6 +362,48 @@ public final class SportGpsParser {
             }
             marked.add(withState(point));
             previous = point;
+        }
+        return marked;
+    }
+
+    /**
+     * Records the long time gaps before simplification. Douglas-Peucker can leave two
+     * consecutive points minutes apart on a straight road; using the simplified spacing
+     * to detect pauses would cut that road into pieces.
+     */
+    private static List<long[]> pauseGaps(List<double[]> points) {
+        List<long[]> gaps = new ArrayList<>();
+        for (int i = 1; i < points.size(); i++) {
+            if ((long) (points.get(i)[2] - points.get(i - 1)[2]) > PAUSE_GAP_MS) {
+                gaps.add(new long[] {(long) points.get(i - 1)[2], (long) points.get(i)[2]});
+            }
+        }
+        return gaps;
+    }
+
+    /**
+     * Inserts one OPPO pause point at the last rendered position before each original
+     * pause gap, so simplification cannot invent or move a pause.
+     */
+    static List<double[]> markPauseGaps(List<double[]> points, List<long[]> gaps) {
+        if (points == null || points.size() < 2) return points;
+        if (gaps == null) gaps = List.of();
+        boolean[] insertAfter = new boolean[points.size()];
+        for (long[] gap : gaps) {
+            int index = -1;
+            for (int i = 0; i < points.size() && points.get(i)[2] <= gap[0]; i++) {
+                index = i;
+            }
+            if (index < 0) index = 0;
+            if (index < points.size() - 1) insertAfter[index] = true;
+        }
+        List<double[]> marked = new ArrayList<>(points.size() + gaps.size());
+        for (int i = 0; i < points.size(); i++) {
+            double[] point = points.get(i);
+            marked.add(withState(point));
+            if (insertAfter[i]) {
+                marked.add(new double[] {point[0], point[1], point[2] + 1, 0, 1});
+            }
         }
         return marked;
     }
@@ -317,8 +528,8 @@ public final class SportGpsParser {
         for (double[] point : points) {
             body.append(',')
                     .append((long) point[2]).append(',')
-                    .append(String.format(Locale.US, "%.6f", point[0])).append(',')
-                    .append(String.format(Locale.US, "%.6f", point[1]))
+                    .append(String.format(Locale.US, "%.8f", point[0])).append(',')
+                    .append(String.format(Locale.US, "%.8f", point[1]))
                     .append(',').append(point.length > 4 ? (long) point[4] : 0).append(',')
                     .append(String.format(Locale.US, "%.2f", point.length > 3 ? point[3] : 0));
         }

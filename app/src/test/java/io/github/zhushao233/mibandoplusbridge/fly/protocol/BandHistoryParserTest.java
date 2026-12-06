@@ -973,8 +973,8 @@ public final class BandHistoryParserTest {
         var older = parser().parseFile(gpsV2(23, 28.6999f, 116.0169f));
         assertEquals("PARSED", older.parseStatus);
         assertEquals("sport_track", older.measurements.get(0).kind);
-        assertTrue(older.measurements.get(0).track.contains("28.699900"));
-        assertTrue(older.measurements.get(0).track.contains("116.016899"));
+        assertTrue(older.measurements.get(0).track.contains("28.69989967"));
+        assertTrue(older.measurements.get(0).track.contains("116.01689911"));
     }
 
     @Test public void relaySpeedTenthsScaleFollowsTheTrackGeometry() {
@@ -1102,7 +1102,7 @@ public final class BandHistoryParserTest {
         for (int i = 0; i < 2; i++) {
             body.putInt(START_SECONDS + i);
             body.putFloat(lon);
-            body.putFloat(lat + i * 0.0001f);
+            body.putFloat(lat + i * 0.00001f);
         }
         byte[] data = new byte[1 + body.capacity()];
         System.arraycopy(body.array(), 0, data, 1, body.capacity());

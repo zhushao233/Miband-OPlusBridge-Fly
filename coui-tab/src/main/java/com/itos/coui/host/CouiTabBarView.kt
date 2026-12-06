@@ -142,7 +142,7 @@ class CouiTabBarView @JvmOverloads constructor(
                 }
             }
             CompositionLocalProvider(LocalCouiContourGlowEnabled provides contourEnabled) {
-                CouiTheme {
+                CouiTheme(typography = CouiHostFont.typography()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                         Box(Modifier.fillMaxSize().couiBackdropSource(backdrop))
                         if (currentTabs.isNotEmpty()) {

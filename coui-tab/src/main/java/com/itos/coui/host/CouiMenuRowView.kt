@@ -81,7 +81,10 @@ class CouiMenuRowView @JvmOverloads constructor(
             CompositionLocalProvider(
                 LocalCouiContourGlowEnabled provides contourEnabled,
             ) {
-                CouiTheme(darkTheme = dark) {
+                CouiTheme(
+                    darkTheme = dark,
+                    typography = CouiHostFont.typography(),
+                ) {
                     ProvideCouiMenuBackdrop { backdropModifier ->
                         Box(backdropModifier.fillMaxWidth()) {
                             Row(

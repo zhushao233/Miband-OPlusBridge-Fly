@@ -9,7 +9,6 @@ import android.content.Context;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Color;
-import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -36,6 +35,7 @@ import com.hchen.himiuix.MiuixBasicView;
 import com.hchen.himiuix.MiuixViewGroup;
 import com.hchen.himiuix.fill.MiuixFillView;
 import com.hchen.himiuix.widget.MiuixTextView;
+import com.itos.coui.host.CouiHostFont;
 import com.itos.coui.host.CouiSwitchView;
 import com.itos.coui.host.CouiTabBarView;
 import com.itos.coui.host.CouiTopBarView;
@@ -109,6 +109,7 @@ public final class BridgeScreen {
 
     public static BridgeScreen attach(AppCompatActivity activity, String title, boolean back) {
         configureEdgeToEdge(activity);
+        CouiHostFont.set(UiFont.couiTypeface(activity));
 
         FrameLayout root = new FrameLayout(activity);
         root.setBackgroundResource(surfaceRes(activity));
@@ -159,6 +160,7 @@ public final class BridgeScreen {
     public static BridgeScreen attachTabs(AppCompatActivity activity, String title, int menuRes,
                                           int checkedItemId, TabListener listener) {
         configureEdgeToEdge(activity);
+        CouiHostFont.set(UiFont.couiTypeface(activity));
 
         FrameLayout shell = new FrameLayout(activity);
         shell.setClipChildren(false);
@@ -747,7 +749,7 @@ public final class BridgeScreen {
         MiuixTextView text = new MiuixTextView(activity);
         text.setText(value);
         text.setTextSize(17);
-        text.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        UiFont.apply(text, UiFont.MEDIUM);
         text.setTextColor(color(com.hchen.himiuix.R.color.miuix_switch_on));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.leftMargin = dp(activity, 28);
@@ -762,7 +764,7 @@ public final class BridgeScreen {
         MiuixTextView text = new MiuixTextView(activity);
         text.setText(value);
         text.setTextSize(13);
-        text.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        UiFont.apply(text, UiFont.MEDIUM);
         text.setTextColor(toneColor(parent, com.hchen.himiuix.R.color.miuix_summary_color));
         text.setLetterSpacing(0.04f);
         addText(parent, text);
@@ -773,7 +775,7 @@ public final class BridgeScreen {
         MiuixTextView text = new MiuixTextView(activity);
         text.setText(value);
         text.setTextSize(24);
-        text.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        UiFont.apply(text, UiFont.MEDIUM);
         text.setTextColor(toneColor(parent, com.hchen.himiuix.R.color.miuix_title_color));
         addText(parent, text);
         return text;
@@ -787,6 +789,7 @@ public final class BridgeScreen {
         MiuixTextView text = new MiuixTextView(activity);
         text.setText(value);
         text.setTextSize(16);
+        UiFont.apply(text, UiFont.LIGHT);
         text.setTextColor(toneColor(parent, com.hchen.himiuix.R.color.miuix_title_color));
         text.setLineSpacing(0, 1.25f);
         addText(parent, text);
@@ -801,6 +804,7 @@ public final class BridgeScreen {
         MiuixTextView text = new MiuixTextView(activity);
         text.setText(value);
         text.setTextSize(14);
+        UiFont.apply(text, UiFont.LIGHT);
         text.setTextColor(toneColor(parent, com.hchen.himiuix.R.color.miuix_summary_color));
         text.setLineSpacing(0, 1.25f);
         addText(parent, text);
@@ -842,6 +846,7 @@ public final class BridgeScreen {
                 ? color(io.github.zhushao233.mibandoplusbridge.fly.R.color.surface_container_low)
                 : color(com.hchen.himiuix.R.color.miuix_basic_background_color));
         inner.setDividerTitle(title);
+        UiFont.applyAll(inner);
         return inner;
     }
 
@@ -868,6 +873,7 @@ public final class BridgeScreen {
         toggle.setSummary("展开");
         toggle.setIndicator(com.hchen.himiuix.R.drawable.miuix_up_down);
         toggleParent.addView(toggle, new LinearLayout.LayoutParams(-1, -2));
+        UiFont.applyAll(toggle);
 
         LinearLayout content = new LinearLayout(activity);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -904,7 +910,7 @@ public final class BridgeScreen {
     public TextView chip(LinearLayout parent, String text, Tone tone) {
         MiuixTextView chip = new MiuixTextView(activity);
         chip.setTextSize(13);
-        chip.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        UiFont.apply(chip, UiFont.MEDIUM);
         int h = dp(activity, 11);
         int v = dp(activity, 4);
         chip.setPadding(h, v, h, v);
@@ -942,8 +948,7 @@ public final class BridgeScreen {
             case LATER -> "○";
         };
         row.setText(mark + "  " + index + ". " + title);
-        row.setTypeface(state == StepState.CURRENT
-                ? Typeface.create("sans-serif-medium", Typeface.NORMAL) : Typeface.DEFAULT);
+        UiFont.apply(row, state == StepState.CURRENT ? UiFont.MEDIUM : UiFont.LIGHT);
         row.setTextColor(state == StepState.CURRENT
                 ? color(com.hchen.himiuix.R.color.miuix_switch_on)
                 : color(com.hchen.himiuix.R.color.miuix_summary_color));
@@ -1009,6 +1014,7 @@ public final class BridgeScreen {
         row.setTitle(title);
         row.setOnClickListener(view -> action.run());
         parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        UiFont.applyAll(row);
         return row;
     }
 
@@ -1043,7 +1049,7 @@ public final class BridgeScreen {
             TextView titleView = new MiuixTextView(context);
             titleView.setText(title);
             titleView.setTextSize(16);
-            titleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            UiFont.apply(titleView, UiFont.MEDIUM);
             titleView.setTextColor(ContextCompat.getColor(context,
                     com.hchen.himiuix.R.color.miuix_title_color));
             copy.addView(titleView, new LayoutParams(-1, -2));
@@ -1051,6 +1057,7 @@ public final class BridgeScreen {
             TextView summaryView = new MiuixTextView(context);
             summaryView.setText(summary);
             summaryView.setTextSize(13);
+            UiFont.apply(summaryView, UiFont.LIGHT);
             summaryView.setTextColor(ContextCompat.getColor(context,
                     com.hchen.himiuix.R.color.miuix_summary_color));
             summaryView.setLineSpacing(0, 1.15f);
@@ -1096,7 +1103,7 @@ public final class BridgeScreen {
             setMinHeight(dp(context, 50));
             setPadding(dp(context, 16), dp(context, 12), dp(context, 16), dp(context, 12));
             setTextSize(16);
-            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            UiFont.apply(this, UiFont.MEDIUM);
             setClickable(true);
             setFocusable(true);
             restyle();

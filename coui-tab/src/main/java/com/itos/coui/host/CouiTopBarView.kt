@@ -100,7 +100,10 @@ class CouiTopBarView @JvmOverloads constructor(
             )
             this@CouiTopBarView.appBarState = scrollBehavior.state
             CompositionLocalProvider(LocalCouiContourGlowEnabled provides contourEnabled) {
-                CouiTheme(darkTheme = dark) {
+                CouiTheme(
+                    darkTheme = dark,
+                    typography = CouiHostFont.typography(),
+                ) {
                     Box(Modifier.fillMaxSize()) {
                         Box(Modifier.fillMaxSize().couiBackdropSource(backdrop))
                         val titleContent: @Composable () -> Unit = {

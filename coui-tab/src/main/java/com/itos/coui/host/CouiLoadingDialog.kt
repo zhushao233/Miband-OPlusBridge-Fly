@@ -90,7 +90,10 @@ class CouiLoadingDialog private constructor(
             CompositionLocalProvider(
                 LocalCouiContourGlowEnabled provides contourGlowEnabled,
             ) {
-                CouiTheme(darkTheme = dark) {
+                CouiTheme(
+                    darkTheme = dark,
+                    typography = CouiHostFont.typography(),
+                ) {
                     Box(Modifier.fillMaxSize()) {
                         Box(
                             Modifier.fillMaxSize()

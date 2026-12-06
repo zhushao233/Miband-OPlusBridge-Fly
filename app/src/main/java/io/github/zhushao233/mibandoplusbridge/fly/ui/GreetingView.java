@@ -4,7 +4,6 @@ package io.github.zhushao233.mibandoplusbridge.fly.ui;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
-import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -49,7 +48,7 @@ final class GreetingView extends View {
         textPaint.setColor(0xFF121317);
         textPaint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 36,
                 getResources().getDisplayMetrics()));
-        textPaint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        textPaint.setTypeface(UiFont.typeface(context, UiFont.MEDIUM));
         caretPaint.setColor(0xFF121317);
         caretPaint.setStrokeWidth(2.2f * density);
         caretPaint.setStrokeCap(Paint.Cap.ROUND);

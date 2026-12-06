@@ -40,6 +40,7 @@ import androidx.interpolator.view.animation.FastOutSlowInInterpolator;
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.itos.coui.host.CouiActionButtonView;
+import com.itos.coui.host.CouiHostFont;
 import com.itos.coui.host.CouiConfirmDialog;
 import com.itos.coui.host.CouiIconButtonView;
 import com.itos.coui.host.CouiLoadingDialog;
@@ -132,6 +133,7 @@ public final class OnboardingActivity extends AppCompatActivity {
 
     @Override protected void onCreate(@Nullable Bundle state) {
         super.onCreate(state);
+        CouiHostFont.set(UiFont.couiTypeface(this));
         replay = getIntent().getBooleanExtra(EXTRA_REPLAY, false);
         configureWindow();
         buildShell();
@@ -227,6 +229,7 @@ public final class OnboardingActivity extends AppCompatActivity {
             return windowInsets;
         });
         setContentView(root);
+        UiFont.applyAll(root);
     }
 
     private void applyInsets(Insets bars) {
@@ -298,6 +301,7 @@ public final class OnboardingActivity extends AppCompatActivity {
         View old = stepHost.getChildAt(0);
         View content = buildStep(next);
         content.setTag(next);
+        UiFont.applyAll(content);
         applyContentInsets(content);
         stepHost.addView(content, new FrameLayout.LayoutParams(-1, -1));
         if (animate) {
@@ -508,6 +512,7 @@ public final class OnboardingActivity extends AppCompatActivity {
         body.setText(termsText());
         body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         body.setTextColor(color(R.color.onboarding_muted));
+        UiFont.apply(body, UiFont.LIGHT);
         body.setLineSpacing(dp(4), 1.35f);
         body.setPadding(dp(22), dp(12), dp(22), dp(12));
         NestedScrollView scroll = new NestedScrollView(this);

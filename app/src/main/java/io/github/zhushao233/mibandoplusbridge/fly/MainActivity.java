@@ -15,7 +15,6 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.ContentObserver;
-import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Bundle;
@@ -58,6 +57,7 @@ import io.github.zhushao233.mibandoplusbridge.fly.notify.SleepMusic;
 import io.github.zhushao233.mibandoplusbridge.fly.notify.SleepProtectionSchedule;
 import io.github.zhushao233.mibandoplusbridge.fly.protocol.SppDiagnosticClient;
 import io.github.zhushao233.mibandoplusbridge.fly.service.BandLiveService;
+import io.github.zhushao233.mibandoplusbridge.fly.service.HealthConnectSync;
 import io.github.zhushao233.mibandoplusbridge.fly.service.OwnershipController;
 import io.github.zhushao233.mibandoplusbridge.fly.ui.BetaExpiryUi;
 import io.github.zhushao233.mibandoplusbridge.fly.ui.BridgeScreen;
@@ -69,6 +69,7 @@ import io.github.zhushao233.mibandoplusbridge.fly.ui.OnboardingActivity;
 import io.github.zhushao233.mibandoplusbridge.fly.ui.SetupProgress;
 import io.github.zhushao233.mibandoplusbridge.fly.ui.SleepWindowSlider;
 import io.github.zhushao233.mibandoplusbridge.fly.ui.UiStyle;
+import io.github.zhushao233.mibandoplusbridge.fly.ui.UiFont;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Date;
@@ -90,6 +91,7 @@ public final class MainActivity extends AppCompatActivity {
     private static final int BLUETOOTH_PERMISSION = 1;
     private static final int CALL_PERMISSIONS = 2;
     private static final int LOCATION_PERMISSION = 3;
+    private static final int HEALTH_CONNECT_PERMISSIONS = 4;
     private static final String UPSTREAM_PACKAGE = "io.github.miam1ku.mibandoplusbridge";
     private static final String NOTICE_PREFS = "notices";
     private static final String UPSTREAM_DISMISSED = "upstreamDuplicateDismissed";
@@ -175,6 +177,9 @@ public final class MainActivity extends AppCompatActivity {
 
     private TextView debugStatus;
     private BridgeScreen.ToggleRow gpsRelayRow;
+    private BridgeScreen.ToggleRow healthConnectRow;
+    private TextView healthConnectStatus;
+    private BridgeScreen.ActionRow healthConnectSyncButton;
     private MiuixBasicView nearbyRow;
     private MiuixBasicView autoStartRow;
 
@@ -194,6 +199,7 @@ public final class MainActivity extends AppCompatActivity {
     private String manualSyncRequestId = "";
     private Change pendingPermission;
     private boolean pendingGpsRelayEnable;
+    private boolean pendingHealthConnectEnable;
     private boolean betaExpiryShown;
 
     static boolean openProfileAfterRestore(Change change, boolean restored) {
@@ -274,6 +280,7 @@ public final class MainActivity extends AppCompatActivity {
         buildSleepProtectionPage();
         buildVoiceAssistantPage();
         buildAboutPage();
+        UiFont.applyAll(getWindow().getDecorView());
 
         if (state != null) {
             int restored = state.getInt("currentTab", R.id.tab_device);
@@ -385,7 +392,7 @@ public final class MainActivity extends AppCompatActivity {
         upstreamNotice = devicePage.noticeCard(Tone.ATTENTION);
         TextView heading = devicePage.bodyText(upstreamNotice, "检测到另一版本实例");
         heading.setTextSize(15);
-        heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        UiFont.apply(heading, UiFont.MEDIUM);
         devicePage.caption(upstreamNotice,
                 "上游版本与本应用会同时处理同一只手环，连接和健康数据可能出现重复。"
                         + "长期使用建议只保留一个实例，避免相互干扰。");
@@ -672,19 +679,35 @@ public final class MainActivity extends AppCompatActivity {
         LinearLayout habit = toolsPage.card();
         if (BandLiveService.sleepStateUnsupportedForCurrentDevice(this)) {
             toolsPage.bodyText(habit, "当前手环会在下次同步时更新睡眠状态。");
-            return;
+        } else {
+            sleepPause = toolsPage.switchRow(habit, "入睡后暂停音乐",
+                    "手环报告入睡时暂停正在播放的音乐，醒来后保持暂停。");
+            sleepPause.setChecked(SleepMusic.enabled(this));
+            sleepPause.setOnStateChangeListener(checked -> {
+                if (SleepMusic.setEnabled(this, checked)) {
+                    BandLiveService.sleepPauseChanged(this);
+                    return true;
+                }
+                showStatus("开关状态保存中断，再拨一次即可。");
+                return false;
+            });
         }
-        sleepPause = toolsPage.switchRow(habit, "入睡后暂停音乐",
-                "手环报告入睡时暂停正在播放的音乐，醒来后保持暂停。");
-        sleepPause.setChecked(SleepMusic.enabled(this));
-        sleepPause.setOnStateChangeListener(checked -> {
-            if (SleepMusic.setEnabled(this, checked)) {
-                BandLiveService.sleepPauseChanged(this);
-                return true;
-            }
-            showStatus("开关状态保存中断，再拨一次即可。");
-            return false;
-        });
+        buildHealthConnectExtension();
+    }
+
+    private void buildHealthConnectExtension() {
+        toolsPage.heading(Copy.TOOLS_EXTENSIONS);
+        LinearLayout extension = toolsPage.card();
+        healthConnectRow = toolsPage.switchRow(extension, Copy.HEALTH_CONNECT_TITLE,
+                Copy.HEALTH_CONNECT_SWITCH_SUMMARY);
+        healthConnectRow.setOnStateChangeListener(checked -> checked
+                ? enableHealthConnect()
+                : disableHealthConnect());
+        healthConnectStatus = toolsPage.caption(extension, "");
+        healthConnectSyncButton = toolsPage.outlined(extension, Copy.HEALTH_CONNECT_SYNC,
+                () -> syncHealthConnect(true));
+        toolsPage.caption(extension, Copy.HEALTH_CONNECT_NOTE);
+        refreshHealthConnectRows();
     }
 
     private void refreshTools() {
@@ -703,10 +726,81 @@ public final class MainActivity extends AppCompatActivity {
         if (gpsRelayRow != null) {
             gpsRelayRow.setChecked(BandLiveService.gpsRelayEnabled(this) && hasPreciseLocation());
         }
+        refreshHealthConnectRows();
         if (deviceDetailRow == null) return;
         if (screen != null) screen.notifyContentChanged();
         deviceDetailRow.setVisibility(new BandStateRepository(this).isRegistered()
                 ? View.VISIBLE : View.GONE);
+    }
+
+    private void refreshHealthConnectRows() {
+        if (healthConnectRow == null || healthConnectStatus == null) return;
+        boolean available = HealthConnectSync.available(this);
+        boolean enabled = HealthConnectSync.enabled(this);
+        boolean granted = HealthConnectSync.permissionsGranted(this);
+        boolean running = HealthConnectSync.running();
+        healthConnectRow.setChecked(enabled && granted);
+        String summary = Copy.healthConnectSummary(available, enabled, granted,
+                running, HealthConnectSync.lastSuccessMs(this),
+                HealthConnectSync.lastCount(this), HealthConnectSync.lastError(this));
+        healthConnectStatus.setText(summary);
+        healthConnectStatus.setVisibility(summary.isEmpty() ? View.GONE : View.VISIBLE);
+        boolean actionable = available && enabled && granted && !running;
+        if (healthConnectSyncButton != null) {
+            healthConnectSyncButton.setEnabled(actionable);
+            healthConnectSyncButton.setAlpha(actionable ? 1f : 0.45f);
+        }
+    }
+
+    private boolean enableHealthConnect() {
+        if (!HealthConnectSync.available(this)) {
+            showStatus(Copy.HEALTH_CONNECT_UNAVAILABLE);
+            return false;
+        }
+        if (!HealthConnectSync.permissionsGranted(this)) {
+            pendingHealthConnectEnable = true;
+            requestPermissions(HealthConnectSync.PERMISSIONS, HEALTH_CONNECT_PERMISSIONS);
+            return false;
+        }
+        if (!HealthConnectSync.setEnabled(this, true)) {
+            showStatus(Copy.HEALTH_CONNECT_SAVE_INTERRUPTED);
+            return false;
+        }
+        showStatus(Copy.HEALTH_CONNECT_ENABLED);
+        refreshHealthConnectRows();
+        syncHealthConnect(false);
+        return true;
+    }
+
+    private boolean disableHealthConnect() {
+        pendingHealthConnectEnable = false;
+        if (!HealthConnectSync.setEnabled(this, false)) {
+            showStatus(Copy.HEALTH_CONNECT_SAVE_INTERRUPTED);
+            return false;
+        }
+        showStatus(Copy.HEALTH_CONNECT_DISABLED);
+        refreshHealthConnectRows();
+        return true;
+    }
+
+    private void syncHealthConnect(boolean showResult) {
+        if (!HealthConnectSync.enabled(this) || !HealthConnectSync.permissionsGranted(this)) {
+            if (showResult) {
+                showStatus(Copy.healthConnectError(
+                        HealthConnectSync.permissionsGranted(this)
+                                ? "HEALTH_CONNECT_DISABLED"
+                                : "HEALTH_CONNECT_PERMISSION_REQUIRED"));
+            }
+            refreshHealthConnectRows();
+            return;
+        }
+        refreshHealthConnectRows();
+        HealthConnectSync.request(this, showResult, result -> {
+            refreshHealthConnectRows();
+            if (showResult) {
+                showStatus(Copy.healthConnectResult(result.ok(), result.records(), result.code()));
+            }
+        });
     }
 
     // ---- settings tab ----
@@ -1015,6 +1109,7 @@ public final class MainActivity extends AppCompatActivity {
             refreshSettingsRows();
             return true;
         });
+        appearancePage.caption(effects, Copy.EFFECTS_APPLIED);
         LinearLayout dock = appearancePage.card();
         appearancePage.title(dock, Copy.DOCK_TITLE);
         BridgeScreen.ToggleRow sync = appearancePage.switchRow(dock, Copy.SYNC_ACTION_TITLE,
@@ -1029,7 +1124,29 @@ public final class MainActivity extends AppCompatActivity {
             refreshSettingsRows();
             return true;
         });
-        appearancePage.caption(Copy.EFFECTS_APPLIED);
+        LinearLayout font = appearancePage.card();
+        appearancePage.title(font, Copy.FONT_TITLE);
+        appearancePage.caption(font, Copy.FONT_CAPTION);
+        CouiMenuRowView fontRow = new CouiMenuRowView(this);
+        fontRow.setTitle(Copy.FONT_ROW_TITLE);
+        fontRow.setSummary(Copy.FONT_ROW_SUMMARY);
+        fontRow.setItems(new String[]{UiStyle.FONT_SYSTEM, UiStyle.FONT_JOST},
+                new String[]{Copy.FONT_SYSTEM, Copy.FONT_JOST});
+        fontRow.setSelectedValue(UiStyle.font(this));
+        fontRow.setContourGlowEnabled(UiStyle.contourGlow(this));
+        fontRow.setOnValueSelectedListener(value -> {
+            if (!UiStyle.setFont(this, value)) {
+                Toast.makeText(this, Copy.FONT_SAVE_INTERRUPTED, Toast.LENGTH_SHORT).show();
+                return false;
+            }
+            recreate();
+            return true;
+        });
+        LinearLayout.LayoutParams fontParams = new LinearLayout.LayoutParams(-1, -2);
+        fontParams.leftMargin = dp(8);
+        fontParams.rightMargin = dp(8);
+        font.addView(fontRow, fontParams);
+        appearancePage.caption(font, Copy.FONT_APPLIED);
     }
 
     // ---- sleep protection page ----
@@ -1605,6 +1722,8 @@ public final class MainActivity extends AppCompatActivity {
         BandLiveService.refreshGpsRelayForeground(this);
         refreshNotices();
         refreshTools();
+        HealthConnectSync.requestIfDue(this, result -> refreshHealthConnectRows());
+        refreshHealthConnectRows();
         refreshPermissionRows();
         refreshSettingsRows();
         promptHostVersions();
@@ -2085,6 +2204,18 @@ public final class MainActivity extends AppCompatActivity {
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == HEALTH_CONNECT_PERMISSIONS) {
+            boolean pending = pendingHealthConnectEnable;
+            pendingHealthConnectEnable = false;
+            if (pending && HealthConnectSync.permissionsGranted(this)) {
+                enableHealthConnect();
+            } else {
+                HealthConnectSync.setEnabled(this, false);
+                refreshHealthConnectRows();
+                if (pending) showStatus(Copy.HEALTH_CONNECT_PERMISSION_HINT);
+            }
+            return;
+        }
         if (requestCode == LOCATION_PERMISSION) {
             boolean pending = pendingGpsRelayEnable;
             pendingGpsRelayEnable = false;
@@ -2466,7 +2597,7 @@ public final class MainActivity extends AppCompatActivity {
         TextView view = new TextView(this);
         view.setTextSize(sp);
         view.setTextColor(color(colorResource));
-        if (medium) view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        UiFont.apply(view, medium ? UiFont.MEDIUM : UiFont.LIGHT);
         view.setIncludeFontPadding(false);
         return view;
     }

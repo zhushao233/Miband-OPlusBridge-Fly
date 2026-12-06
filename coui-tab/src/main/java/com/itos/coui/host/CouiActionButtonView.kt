@@ -54,7 +54,10 @@ class CouiActionButtonView @JvmOverloads constructor(
         composeParams.rightMargin = -dp(OVERSCAN_HORIZONTAL_DP)
         addView(composeView, composeParams)
         composeView.setContent {
-            CouiTheme(darkTheme = darkThemeState) {
+            CouiTheme(
+                darkTheme = darkThemeState,
+                typography = CouiHostFont.typography(),
+            ) {
                 CouiActionButton(
                     text = labelState,
                     onClick = { if (buttonEnabled) action?.run() },

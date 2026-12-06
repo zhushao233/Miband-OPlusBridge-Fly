@@ -8,11 +8,14 @@ import io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs;
 public final class UiStyle {
     public static final String MIUIX = "miuix";
     public static final String MATERIAL = "material";
+    public static final String FONT_SYSTEM = "system";
+    public static final String FONT_JOST = "jost";
 
     private static final String PREFS = "appearance";
     private static final String THEME_KEY = "uiTheme";
     private static final String CONTOUR_GLOW_KEY = "couiContourGlow";
     private static final String SYNC_ACTION_KEY = "syncActionVisible";
+    private static final String FONT_KEY = "fontFamily";
 
     private UiStyle() {}
 
@@ -28,6 +31,20 @@ public final class UiStyle {
     public static boolean setTheme(Context context, String value) {
         String selected = MATERIAL.equals(value) ? MATERIAL : MIUIX;
         return LocalPrefs.open(context, PREFS).edit().putString(THEME_KEY, selected).commit();
+    }
+
+    public static String font(Context context) {
+        String value = LocalPrefs.open(context, PREFS).getString(FONT_KEY, FONT_JOST);
+        return FONT_JOST.equals(value) ? FONT_JOST : FONT_SYSTEM;
+    }
+
+    public static boolean jost(Context context) {
+        return FONT_JOST.equals(font(context));
+    }
+
+    public static boolean setFont(Context context, String value) {
+        String selected = FONT_JOST.equals(value) ? FONT_JOST : FONT_SYSTEM;
+        return LocalPrefs.open(context, PREFS).edit().putString(FONT_KEY, selected).commit();
     }
 
     public static String signature(Context context) {
@@ -56,9 +73,14 @@ public final class UiStyle {
         return material(context) ? "Material" : "Miuix";
     }
 
+    public static String fontLabel(Context context) {
+        return jost(context) ? "Jost Light" : "系统默认";
+    }
+
     public static String summary(Context context) {
         return (contourGlow(context) ? "轮廓光开" : "轮廓光关")
                 + " · 同步手环" + (syncActionVisible(context) ? "显示" : "隐藏")
+                + " · 字体 " + fontLabel(context)
                 + " · COUI 凝光视效";
     }
 }

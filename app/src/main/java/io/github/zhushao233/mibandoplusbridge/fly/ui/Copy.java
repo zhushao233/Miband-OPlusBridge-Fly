@@ -2,6 +2,10 @@
 package io.github.zhushao233.mibandoplusbridge.fly.ui;
 
 import io.github.zhushao233.mibandoplusbridge.fly.notify.SleepProtectionSchedule;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.Locale;
 
 /**
  * User-facing copy shared by the module UI.
@@ -67,6 +71,15 @@ public final class Copy {
     public static final String SYNC_ACTION_TITLE = "显示同步手环按钮";
     public static final String SYNC_ACTION_CAPTION = "在底栏右侧显示蓝色线性刷新按钮，按下会显示提示。";
     public static final String DOCK_SAVE_INTERRUPTED = "底栏设置保存中断，再试一次";
+    public static final String FONT_TITLE = "字体";
+    public static final String FONT_CAPTION =
+            "标题、正文与数字可切换为 Jost，中文继续使用系统字体。";
+    public static final String FONT_ROW_TITLE = "界面字体";
+    public static final String FONT_ROW_SUMMARY = "标题、正文与数字的英文字形";
+    public static final String FONT_SYSTEM = "系统默认";
+    public static final String FONT_JOST = "Jost Light";
+    public static final String FONT_SAVE_INTERRUPTED = "字体设置保存中断，再试一次";
+    public static final String FONT_APPLIED = "切换字体后界面会重新载入。";
     public static final String EFFECTS_APPLIED = "修改后立即生效，当前页面保持打开。";
 
     public static final String DEVICE_MANAGEMENT = "设备管理";
@@ -216,6 +229,74 @@ public final class Copy {
     }
 
     // ---- health sync ----
+
+    public static final String TOOLS_EXTENSIONS = "拓展";
+    public static final String HEALTH_CONNECT_TITLE = "Health Connect 中枢";
+    public static final String HEALTH_CONNECT_SWITCH_SUMMARY =
+            "把步数、心率、静息心率、血氧与睡眠镜像到系统健康数据。";
+    public static final String HEALTH_CONNECT_SYNC = "立即同步到 Health Connect";
+    public static final String HEALTH_CONNECT_NOTE =
+            "首次同步回填最近 90 天；关闭开关后，已同步记录保留在 Health Connect。";
+    public static final String HEALTH_CONNECT_ENABLED = "Health Connect 中枢已开启。";
+    public static final String HEALTH_CONNECT_DISABLED =
+            "Health Connect 中枢已关闭，已同步记录保留在 Health Connect。";
+    public static final String HEALTH_CONNECT_PERMISSION_HINT =
+            "在 Health Connect 中授权后再拨一次开关。";
+    public static final String HEALTH_CONNECT_UNAVAILABLE =
+            "在系统设置中启用 Health Connect 后再打开本页。";
+    public static final String HEALTH_CONNECT_SAVE_INTERRUPTED =
+            "开关状态保存中断，再拨一次即可。";
+    public static final String HEALTH_CONNECT_SYNCING = "正在写入 Health Connect…";
+    public static final String HEALTH_CONNECT_SYNC_BUSY = "正在同步，请稍候。";
+    public static final String HEALTH_CONNECT_PRIVACY_TITLE = "Health Connect 隐私说明";
+    public static final String HEALTH_CONNECT_PRIVACY_DATA_TITLE = "数据用途";
+    public static final String HEALTH_CONNECT_PRIVACY_DATA =
+            "本应用只在本机读取手环同步得到的步数、心率、静息心率、血氧与睡眠记录，"
+                    + "再写入系统 Health Connect。这些记录用于让其他健康应用读取米系手环数据。"
+                    + "健康数据仅在本机处理，并且只通过系统 Health Connect 提供给已获授权的应用。";
+    public static final String HEALTH_CONNECT_PRIVACY_CONTROL_TITLE = "数据管理";
+    public static final String HEALTH_CONNECT_PRIVACY_CONTROL =
+            "Health Connect 中的记录由系统管理，你可以随时在系统设置中撤回授权或删除记录。"
+                    + "关闭「Health Connect 中枢」后会停止后续镜像，已写入的记录仍保留。";
+    public static final String BACK = "返回";
+
+    public static String healthConnectSummary(boolean available, boolean enabled, boolean granted,
+            boolean running, long lastSuccessMs, int lastCount, String error) {
+        if (!available) return HEALTH_CONNECT_UNAVAILABLE;
+        if (!enabled) return "";
+        if (!granted) return "已开启 · 在 Health Connect 中授权";
+        if (running) return HEALTH_CONNECT_SYNCING;
+        if (error != null && !error.isBlank()) return healthConnectError(error);
+        if (lastSuccessMs > 0) {
+            String when = DateTimeFormatter.ofPattern("M月d日 HH:mm", Locale.CHINA)
+                    .withZone(ZoneId.systemDefault())
+                    .format(Instant.ofEpochMilli(lastSuccessMs));
+            return "已开启 · 上次同步 " + when + (lastCount > 0 ? " · " + lastCount + " 条" : "");
+        }
+        return "已开启 · 等待首次同步";
+    }
+
+    public static String healthConnectResult(boolean ok, int records, String error) {
+        if (!ok) return healthConnectError(error);
+        return records > 0
+                ? "已写入 Health Connect，本次 " + records + " 条。"
+                : "Health Connect 已是最新。";
+    }
+
+    public static String healthConnectError(String code) {
+        return switch (code == null ? "" : code) {
+            case "HEALTH_CONNECT_PERMISSION_REQUIRED" ->
+                    "已开启 · 在 Health Connect 中授权";
+            case "HEALTH_CONNECT_RATE_LIMIT" -> "Health Connect 请求较多，稍后再同步。";
+            case "HEALTH_CONNECT_USER_LOCKED" -> "解锁手机后再同步。";
+            case "HEALTH_CONNECT_NO_BINDING" -> "先导入绑定，再打开 Health Connect 中枢。";
+            case "HEALTH_CONNECT_NO_ACCOUNT" -> "完成「添加到健康」后即可同步。";
+            case "HEALTH_CONNECT_BUSY" -> HEALTH_CONNECT_SYNC_BUSY;
+            case "HEALTH_CONNECT_UNAVAILABLE" -> HEALTH_CONNECT_UNAVAILABLE;
+            case "HEALTH_CONNECT_DISABLED" -> HEALTH_CONNECT_DISABLED;
+            default -> "本次同步中断，点「立即同步」再试。";
+        };
+    }
 
     public static String healthHost(String status) {
         return "UNAVAILABLE".equals(status) ? "打开一次 OPPO 健康，健康记录会接着写入。" : "";

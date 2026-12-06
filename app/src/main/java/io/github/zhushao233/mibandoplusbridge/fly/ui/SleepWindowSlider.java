@@ -65,8 +65,7 @@ public final class SleepWindowSlider extends View {
         bubbleTextPaint.setColor(context.getColor(R.color.on_primary));
         bubbleTextPaint.setTextSize(dp(12));
         bubbleTextPaint.setTextAlign(Paint.Align.CENTER);
-        bubbleTextPaint.setTypeface(android.graphics.Typeface.create(
-                "sans-serif-medium", android.graphics.Typeface.NORMAL));
+        bubbleTextPaint.setTypeface(UiFont.typeface(context, UiFont.MEDIUM));
         tickPaint.setColor(inactiveTrack);
 
         setMinimumHeight(Math.round(dp(116)));
