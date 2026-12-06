@@ -1059,10 +1059,6 @@ public final class OnboardingActivity extends AppCompatActivity {
                 new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
 
         int screen = getResources().getDisplayMetrics().heightPixels;
-        LinearLayout copy = new LinearLayout(this);
-        copy.setOrientation(LinearLayout.VERTICAL);
-        copy.setGravity(Gravity.CENTER_HORIZONTAL);
-        copy.setPadding(dp(28), 0, dp(28), 0);
 
         TextView title = new TextView(this);
         title.setText(APP_NAME);
@@ -1070,7 +1066,16 @@ public final class OnboardingActivity extends AppCompatActivity {
         title.setTextColor(color(R.color.onboarding_light_ink));
         title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         title.setGravity(Gravity.CENTER);
-        copy.addView(title, new LinearLayout.LayoutParams(-1, -2));
+        title.setPadding(dp(28), 0, dp(28), 0);
+        FrameLayout.LayoutParams titleParams =
+                new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
+        titleParams.topMargin = Math.round(screen * 0.25f);
+        frame.addView(title, titleParams);
+
+        LinearLayout details = new LinearLayout(this);
+        details.setOrientation(LinearLayout.VERTICAL);
+        details.setGravity(Gravity.CENTER_HORIZONTAL);
+        details.setPadding(dp(28), 0, dp(28), 0);
 
         TextView subtitle = new TextView(this);
         subtitle.setText("一切就绪");
@@ -1079,8 +1084,7 @@ public final class OnboardingActivity extends AppCompatActivity {
         subtitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         subtitle.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams subtitleParams = new LinearLayout.LayoutParams(-1, -2);
-        subtitleParams.topMargin = dp(8);
-        copy.addView(subtitle, subtitleParams);
+        details.addView(subtitle, subtitleParams);
 
         TextView detail = new TextView(this);
         detail.setText(healthAdded
@@ -1094,12 +1098,12 @@ public final class OnboardingActivity extends AppCompatActivity {
         detail.setLineSpacing(dp(3), 1.18f);
         LinearLayout.LayoutParams detailParams = new LinearLayout.LayoutParams(-1, -2);
         detailParams.topMargin = dp(12);
-        copy.addView(detail, detailParams);
+        details.addView(detail, detailParams);
 
-        FrameLayout.LayoutParams copyParams =
+        FrameLayout.LayoutParams detailBlockParams =
                 new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
-        copyParams.topMargin = Math.round(screen * 0.56f);
-        frame.addView(copy, copyParams);
+        detailBlockParams.topMargin = Math.round(screen * 0.61f);
+        frame.addView(details, detailBlockParams);
 
         doneNext = arrowPill();
         doneNext.setContentDescription("开始使用");
