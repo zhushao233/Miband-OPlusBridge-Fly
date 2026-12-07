@@ -1473,11 +1473,7 @@ public final class BandLiveService extends Service {
                 stopLock.notifyAll();
             }
         }
-        if (running.compareAndSet(false, true)) {
-            stopped = new java.util.concurrent.CountDownLatch(1);
-            show("正在连接手环");
-            worker.execute(this::supervise);
-        }
+        ensureSupervisor("service start");
         io.github.zhushao233.mibandoplusbridge.fly.notify.BandNotificationListener.ensureEnabled(this);
         return START_STICKY;
     }
@@ -1488,9 +1484,37 @@ public final class BandLiveService extends Service {
         io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this, "TASK_REMOVED keep");
         show(noticeState.invalidateTitleForTaskRemoved("正在连接手环"));
         io.github.zhushao233.mibandoplusbridge.fly.notify.BandNotificationListener.ensureEnabled(this);
+        // A swipe can restart the process with only onTaskRemoved delivered. Waking a worker that
+        // was never submitted would leave the foreground notice on 「正在连接手环」 forever.
+        ensureSupervisor("task removed");
         synchronized (stopLock) {
             retryNow = true;
             stopLock.notifyAll();
+        }
+    }
+
+    /**
+     * Starts the supervisor at most once per service run. Both the sticky start and a task
+     * removal use this path, so any callback that survives a process restart can revive it.
+     */
+    private void ensureSupervisor(String reason) {
+        if (stopRequested || !running.compareAndSet(false, true)) return;
+        stopped = new java.util.concurrent.CountDownLatch(1);
+        // Stamp the heartbeat before submitting: if the worker never gets a thread, tick() can
+        // still notice the missing supervisor instead of waiting for a beat that will never come.
+        supervisorBeatMs = android.os.SystemClock.elapsedRealtime();
+        show("正在连接手环");
+        io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
+                "supervisor start " + reason);
+        submitSupervisor();
+    }
+
+    private void submitSupervisor() {
+        try {
+            worker.execute(this::supervise);
+        } catch (java.util.concurrent.RejectedExecutionException stopping) {
+            running.set(false);
+            supervisorBeatMs = 0L;
         }
     }
 
@@ -2342,7 +2366,8 @@ public final class BandLiveService extends Service {
     }
 
     static boolean supervisorStalled(boolean running, boolean sessionActive, long beatMs, long nowElapsedMs) {
-        return running && !sessionActive && beatMs != 0L && nowElapsedMs - beatMs > SUPERVISOR_STALL_MS;
+        return running && !sessionActive
+                && (beatMs == 0L || nowElapsedMs - beatMs > SUPERVISOR_STALL_MS);
     }
 
     private void tick() {
@@ -2379,9 +2404,7 @@ public final class BandLiveService extends Service {
                 io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
                         "HISTORY_SYNC night restart cooldown");
             }
-            try {
-                worker.execute(this::supervise);
-            } catch (java.util.concurrent.RejectedExecutionException stopping) { }
+            submitSupervisor();
         }
         if (queue == null || historySync == null) return;
         if (!healthBound) bindHealthHost();

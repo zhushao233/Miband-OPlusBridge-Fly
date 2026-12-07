@@ -2,7 +2,6 @@
 package io.github.zhushao233.mibandoplusbridge.fly;
 
 import android.content.Intent;
-import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -23,14 +22,11 @@ import io.github.zhushao233.mibandoplusbridge.fly.ui.BridgeScreen;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /** Foreground protocol tests. The log keeps protocol fields; MAC, token, and health values stay in memory. */
 public final class LabActivity extends AppCompatActivity {
     private static final DateTimeFormatter TIME =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private BridgeScreen screen;
     private TextView info;
@@ -99,7 +95,6 @@ public final class LabActivity extends AppCompatActivity {
 
         LinearLayout extra = screen.section("其他");
         screen.navRow(extra, "独立鉴权与电量", () -> startActivity(new Intent(this, DiagnosticActivity.class)));
-        screen.navRow(extra, "检查更新", this::checkUpdate);
         refresh();
     }
 
@@ -201,44 +196,7 @@ public final class LabActivity extends AppCompatActivity {
         refresh();
     }
 
-    private void checkUpdate() {
-        setResultText("正在检查更新…");
-        worker.execute(() -> {
-            String message;
-            String url = null;
-            try {
-                UpdateChecker.Result latest = UpdateChecker.check(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME);
-                if (latest.newer()) {
-                    message = "有新版本 " + latest.versionName() + "（" + latest.versionCode() + "）。当前 "
-                            + BuildConfig.VERSION_NAME + "。";
-                    if (!latest.notes().isBlank()) message += "\n" + latest.notes();
-                    url = latest.htmlUrl();
-                } else {
-                    message = "已是最新：" + BuildConfig.VERSION_NAME + "（" + BuildConfig.VERSION_CODE + "）。";
-                }
-            } catch (Exception failure) {
-                message = "检查更新中断：" + failure.getClass().getSimpleName() + "。联网后再点一次。";
-            }
-            String open = url;
-            String text = message;
-            main.post(() -> {
-                if (isDestroyed()) return;
-                setResultText(text);
-                if (open != null) {
-                    try {
-                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(open)));
-                    } catch (RuntimeException ignored) { }
-                }
-            });
-        });
-    }
-
     private void setResultText(String value) {
         if (result != null) result.setText(value);
-    }
-
-    @Override protected void onDestroy() {
-        worker.shutdown();
-        super.onDestroy();
     }
 }

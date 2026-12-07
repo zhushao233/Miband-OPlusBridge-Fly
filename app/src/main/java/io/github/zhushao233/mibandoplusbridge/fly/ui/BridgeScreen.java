@@ -8,17 +8,23 @@ import android.animation.ObjectAnimator;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
+import android.view.PixelCopy;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
@@ -78,6 +84,7 @@ public final class BridgeScreen {
     private final View tabBarContainer;
     private final MiuixFillView pageHost;
     private final FrameLayout pageFrame;
+    private final View surfaceRoot;
     private final List<LinearLayout> pages = new ArrayList<>();
     private final Map<LinearLayout, Boolean> largeTitlePages = new IdentityHashMap<>();
     private LinearLayout visiblePage;
@@ -87,16 +94,30 @@ public final class BridgeScreen {
     private boolean predictiveBack;
     private LinearLayout predictiveSource;
     private LinearLayout predictiveTarget;
+    private FrameLayout predictiveOverlay;
+    private ImageView predictiveCard;
+    private Bitmap predictiveBitmap;
+    private AnimatorSet predictiveAnimator;
+    private int predictiveAnimationToken;
+    private int predictiveSnapshotToken;
+    private Runnable predictiveRestore;
+    private Runnable predictivePrepare;
+    private Runnable predictiveCompletion;
+    private float predictivePendingProgress;
+    private long predictiveReleaseDuration = 190;
+    private boolean predictiveSnapshotPending;
+    private boolean predictivePrepared;
+    private boolean predictiveFinishing;
     private float lastPredictiveSampleProgress = -1f;
     private int predictiveSampleFrames;
 
     private BridgeScreen(AppCompatActivity activity, LinearLayout body) {
-        this(activity, body, null, null, null, null, null, null);
+        this(activity, body, null, null, null, null, null, null, null);
     }
 
     private BridgeScreen(AppCompatActivity activity, LinearLayout body, CouiTopBarView topBar,
                          CouiNestedScrollView scroll, MiuixFillView pageHost, FrameLayout pageFrame,
-                         CouiTabBarView tabBar, View tabBarContainer) {
+                         CouiTabBarView tabBar, View tabBarContainer, View surfaceRoot) {
         this.activity = activity;
         this.body = body;
         this.topBar = topBar;
@@ -105,6 +126,7 @@ public final class BridgeScreen {
         this.pageFrame = pageFrame;
         this.tabBar = tabBar;
         this.tabBarContainer = tabBarContainer;
+        this.surfaceRoot = surfaceRoot;
     }
 
     public static BridgeScreen attach(AppCompatActivity activity, String title, boolean back) {
@@ -137,7 +159,7 @@ public final class BridgeScreen {
         activity.setContentView(root);
         scroll.setOnContentMovedListener(topBar::captureBackdropNow);
         topBar.requestCapture();
-        BridgeScreen screen = new BridgeScreen(activity, body, topBar, scroll, null, null, null, null);
+        BridgeScreen screen = new BridgeScreen(activity, body, topBar, scroll, null, null, null, null, root);
         screen.applyTopBarPadding();
 
         ViewCompat.setOnApplyWindowInsetsListener(scroll, (view, insets) -> {
@@ -212,7 +234,7 @@ public final class BridgeScreen {
         topBar.requestCapture();
         tabBar.requestCapture();
         BridgeScreen screen = new BridgeScreen(activity, pageHost, topBar, scroll, pageHost,
-                pageFrame, tabBar, tabBar);
+                pageFrame, tabBar, tabBar, shell);
         screen.bottomClearance = dp(activity, TAB_BAR_CLEARANCE_DP);
         scroll.setMinimumContentOverflow(topBar.collapseRangePx());
         screen.applyTopBarPadding();
@@ -330,10 +352,6 @@ public final class BridgeScreen {
     /** Swaps the visible page with one shared motion language for tabs and drill-down pages. */
     public void showPage(LinearLayout target, PageTransition transition, boolean animate) {
         if (target == null) return;
-        if (predictiveBack && target == predictiveTarget && transition == PageTransition.BACK) {
-            finishPredictiveBack();
-            return;
-        }
         discardPredictiveBack();
         boolean interrupting = pageAnimator != null;
         cancelPageAnimation();
@@ -373,50 +391,47 @@ public final class BridgeScreen {
         }
     }
 
-    /** Starts an interactive back preview over the primary page. */
-    public boolean beginPredictiveBack(LinearLayout target) {
-        if (target == null || visiblePage == null || target == visiblePage) return false;
+    /** Starts an interactive back preview using a full-screen snapshot. */
+    public boolean beginPredictiveBack(LinearLayout target, Runnable prepareTarget, Runnable restoreTarget) {
+        if (target == null || visiblePage == null || target == visiblePage
+                || surfaceRoot == null || !(surfaceRoot.getParent() instanceof ViewGroup)) {
+            return false;
+        }
         discardPredictiveBack();
         cancelPageAnimation();
-
         predictiveSource = visiblePage;
         predictiveTarget = target;
+        predictivePrepare = prepareTarget;
+        predictiveRestore = restoreTarget;
+        predictiveCompletion = null;
+        predictivePendingProgress = 0f;
+        predictiveReleaseDuration = 190;
+        predictiveSnapshotPending = true;
+        predictivePrepared = false;
+        predictiveFinishing = false;
         predictiveBack = true;
         lastPredictiveSampleProgress = -1f;
         predictiveSampleFrames = 0;
-        for (LinearLayout page : pages) {
-            if (page != predictiveSource && page != predictiveTarget) hidePage(page);
-        }
-
-        resetPage(predictiveTarget);
-        fillPageViewport(predictiveTarget);
-        fillPageViewport(predictiveSource);
-        predictiveTarget.setVisibility(View.VISIBLE);
-        predictiveTarget.setTranslationX(-pageWidth() * 0.32f);
-        predictiveTarget.setTranslationZ(0f);
-        resetPage(predictiveSource);
-        predictiveSource.setTranslationZ(dp(activity, 1));
-
-        if (tabBarContainer != null) {
-            tabBarContainer.animate().cancel();
-            tabBarContainer.setVisibility(View.VISIBLE);
-            tabBarContainer.setAlpha(0f);
-            tabBarContainer.setTranslationY(dp(activity, 8));
-        }
+        requestPredictiveSnapshot();
         return true;
+    }
+
+    /** Shows the pending destination under the snapshot without running a page transition. */
+    public void preparePredictiveTarget(LinearLayout target) {
+        if (target == null) return;
+        fillPageViewport(target);
+        resetPage(target);
+        target.setVisibility(View.VISIBLE);
+        completePage(target);
     }
 
     /** Tracks the system back gesture between 0 and 1. */
     public void updatePredictiveBack(float progress) {
-        if (!predictiveBack || predictiveSource == null || predictiveTarget == null) return;
+        if (!predictiveBack) return;
         float value = Math.max(0f, Math.min(1f, progress));
-        float width = Math.max(1, predictiveSource.getWidth());
-        predictiveSource.setTranslationX(width * value);
-        predictiveTarget.setTranslationX(-pageWidth() * 0.32f * (1f - value));
-        if (tabBarContainer != null) {
-            tabBarContainer.setAlpha(value);
-            tabBarContainer.setTranslationY(dp(activity, 8) * (1f - value));
-        }
+        predictivePendingProgress = value;
+        if (predictiveCard == null) return;
+        applyBackCard(value);
         predictiveSampleFrames++;
         if (lastPredictiveSampleProgress < 0f
                 || Math.abs(value - lastPredictiveSampleProgress) >= 0.02f
@@ -429,73 +444,155 @@ public final class BridgeScreen {
 
     /** Restores the secondary page when the user cancels the gesture. */
     public void cancelPredictiveBack() {
-        if (!predictiveBack || predictiveSource == null || predictiveTarget == null) return;
-        LinearLayout source = predictiveSource;
-        LinearLayout target = predictiveTarget;
+        if (!predictiveBack || predictiveFinishing) return;
         predictiveBack = false;
-        cancelPageAnimation();
-
-        AnimatorSet restore = new AnimatorSet();
-        restore.playTogether(
-                ObjectAnimator.ofFloat(source, View.TRANSLATION_X,
-                        source.getTranslationX(), 0f),
-                ObjectAnimator.ofFloat(target, View.TRANSLATION_X,
-                        target.getTranslationX(), -pageWidth() * 0.32f));
-        if (tabBarContainer != null) {
-            restore.playTogether(
-                    ObjectAnimator.ofFloat(tabBarContainer, View.ALPHA,
-                            tabBarContainer.getAlpha(), 0f),
-                    ObjectAnimator.ofFloat(tabBarContainer, View.TRANSLATION_Y,
-                            tabBarContainer.getTranslationY(), dp(activity, 8)));
+        if (predictiveSnapshotPending) {
+            predictiveSnapshotPending = false;
+            clearPredictivePages();
+            return;
         }
+        if (predictiveCard == null) {
+            clearPredictivePages();
+            return;
+        }
+        cancelPredictiveAnimation();
+        AnimatorSet restore = new AnimatorSet();
+        restore.playTogether(ObjectAnimator.ofFloat(predictiveCard, View.TRANSLATION_X,
+                predictiveCard.getTranslationX(), 0f));
         restore.setDuration(180);
         restore.setInterpolator(new FastOutSlowInInterpolator());
-        runPageAnimation(restore, () -> {
-            hidePage(target);
-            resetPage(source);
-            source.setVisibility(View.VISIBLE);
-            visiblePage = source;
+        runPredictiveAnimation(restore, () -> {
+            Runnable restoreTarget = predictiveRestore;
+            boolean prepared = predictivePrepared;
+            removePredictiveOverlay();
             clearPredictivePages();
-            if (tabBarContainer != null) {
-                tabBarContainer.setVisibility(View.GONE);
-                tabBarContainer.setAlpha(1f);
-                tabBarContainer.setTranslationY(0f);
-            }
+            if (prepared && restoreTarget != null) restoreTarget.run();
         });
     }
 
-    private void finishPredictiveBack() {
-        if (!predictiveBack || predictiveSource == null || predictiveTarget == null) return;
-        LinearLayout source = predictiveSource;
-        LinearLayout target = predictiveTarget;
-        predictiveBack = false;
-        cancelPageAnimation();
+    /** Commits the current preview from its last drawn frame. */
+    public void finishPredictiveBack(Runnable completion) {
+        finishPredictiveBack(completion, 190);
+    }
 
-        float width = Math.max(1, source.getWidth());
-        AnimatorSet commit = new AnimatorSet();
-        commit.playTogether(
-                ObjectAnimator.ofFloat(source, View.TRANSLATION_X,
-                        source.getTranslationX(), width),
-                ObjectAnimator.ofFloat(target, View.TRANSLATION_X,
-                        target.getTranslationX(), 0f));
-        if (tabBarContainer != null) {
-            commit.playTogether(
-                    ObjectAnimator.ofFloat(tabBarContainer, View.ALPHA,
-                            tabBarContainer.getAlpha(), 1f),
-                    ObjectAnimator.ofFloat(tabBarContainer, View.TRANSLATION_Y,
-                            tabBarContainer.getTranslationY(), 0f));
+    /** Commits the current preview with an explicit release duration. */
+    public void finishPredictiveBack(Runnable completion, long duration) {
+        if (!predictiveBack) {
+            if (completion != null) completion.run();
+            return;
         }
-        commit.setDuration(190);
-        commit.setInterpolator(new FastOutSlowInInterpolator());
-        runPageAnimation(commit, () -> {
-            completePage(target);
+        predictiveFinishing = true;
+        predictiveCompletion = completion;
+        predictiveReleaseDuration = duration;
+        if (predictiveSnapshotPending) return;
+        if (predictiveCard == null) {
+            predictiveBack = false;
+            Runnable done = predictiveCompletion;
             clearPredictivePages();
-            if (tabBarContainer != null) {
-                tabBarContainer.setVisibility(View.VISIBLE);
-                tabBarContainer.setAlpha(1f);
-                tabBarContainer.setTranslationY(0f);
-            }
+            if (done != null) done.run();
+            return;
+        }
+        startPredictiveCommit();
+    }
+
+    private void startPredictiveCommit() {
+        if (!predictiveFinishing || predictiveCard == null) return;
+        predictiveBack = false;
+        cancelPredictiveAnimation();
+        AnimatorSet commit = new AnimatorSet();
+        commit.playTogether(ObjectAnimator.ofFloat(predictiveCard, View.TRANSLATION_X,
+                predictiveCard.getTranslationX(), displayWidth()));
+        commit.setDuration(predictiveReleaseDuration);
+        commit.setInterpolator(new FastOutSlowInInterpolator());
+        runPredictiveAnimation(commit, () -> {
+            Runnable done = predictiveCompletion;
+            removePredictiveOverlay();
+            clearPredictivePages();
+            if (done != null) done.run();
         });
+    }
+
+    public boolean hasPredictiveBack() {
+        return predictiveBack && !predictiveFinishing;
+    }
+
+    private void requestPredictiveSnapshot() {
+        int token = ++predictiveSnapshotToken;
+        View decor = activity.getWindow().getDecorView();
+        int width = decor.getWidth();
+        int height = decor.getHeight();
+        if (width <= 0 || height <= 0) {
+            onPredictiveSnapshot(token, null);
+            return;
+        }
+        Bitmap snapshot;
+        try {
+            snapshot = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        } catch (RuntimeException unavailable) {
+            onPredictiveSnapshot(token, null);
+            return;
+        }
+        try {
+            PixelCopy.request(activity.getWindow(), new Rect(0, 0, width, height), snapshot,
+                    result -> {
+                        if (result == PixelCopy.SUCCESS) {
+                            onPredictiveSnapshot(token, snapshot);
+                        } else {
+                            snapshot.recycle();
+                            onPredictiveSnapshot(token, null);
+                        }
+                    },
+                    new Handler(Looper.getMainLooper()));
+        } catch (RuntimeException unavailable) {
+            snapshot.recycle();
+            onPredictiveSnapshot(token, null);
+        }
+    }
+
+    private void onPredictiveSnapshot(int token, Bitmap snapshot) {
+        if (token != predictiveSnapshotToken) {
+            if (snapshot != null) snapshot.recycle();
+            return;
+        }
+        predictiveSnapshotPending = false;
+        if (!predictiveBack) {
+            if (snapshot != null) snapshot.recycle();
+            return;
+        }
+        if (snapshot == null) {
+            predictiveBack = false;
+            Runnable done = predictiveCompletion;
+            clearPredictivePages();
+            if (done != null) done.run();
+            return;
+        }
+
+        FrameLayout overlay = new FrameLayout(activity);
+        overlay.setClickable(true);
+        ImageView card = new ImageView(activity);
+        card.setScaleType(ImageView.ScaleType.FIT_XY);
+        card.setImageBitmap(snapshot);
+        overlay.addView(card, new FrameLayout.LayoutParams(-1, -1));
+        ((ViewGroup) surfaceRoot.getParent()).addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+        predictiveOverlay = overlay;
+        predictiveCard = card;
+        predictiveBitmap = snapshot;
+
+        if (predictivePrepare != null) {
+            try {
+                predictivePrepare.run();
+                predictivePrepared = true;
+            } catch (RuntimeException unavailable) {
+                predictiveBack = false;
+                Runnable done = predictiveCompletion;
+                removePredictiveOverlay();
+                clearPredictivePages();
+                if (done != null) done.run();
+                return;
+            }
+        }
+        applyBackCard(predictivePendingProgress);
+        if (predictiveFinishing) startPredictiveCommit();
     }
 
     private void slideTabs(LinearLayout target, boolean targetVisible, LinearLayout dominant) {
@@ -553,33 +650,34 @@ public final class BridgeScreen {
     }
 
     private void slideForward(LinearLayout source, LinearLayout target) {
-        float distance = pageWidth();
-        target.setTranslationX(distance);
+        resetPage(source);
+        resetPage(target);
+        float width = pageWidth();
+        target.setTranslationX(width);
+        target.setVisibility(View.VISIBLE);
         target.setTranslationZ(dp(activity, 1));
-        source.setTranslationX(0f);
         source.setTranslationZ(0f);
 
         AnimatorSet animation = new AnimatorSet();
-        animation.playTogether(
-                ObjectAnimator.ofFloat(source, View.TRANSLATION_X, 0f, -distance * 0.32f),
-                ObjectAnimator.ofFloat(target, View.TRANSLATION_X, distance, 0f));
-        animation.setDuration(350);
+        animation.playTogether(ObjectAnimator.ofFloat(target, View.TRANSLATION_X,
+                target.getTranslationX(), 0f));
+        animation.setDuration(320);
         animation.setInterpolator(new FastOutSlowInInterpolator());
         runPageAnimation(animation, () -> completePage(target));
     }
 
     private void slideBack(LinearLayout source, LinearLayout target) {
-        float distance = pageWidth();
-        target.setTranslationX(-distance * 0.32f);
-        target.setTranslationZ(0f);
-        source.setTranslationX(0f);
+        resetPage(source);
+        resetPage(target);
+        float width = pageWidth();
+        target.setVisibility(View.VISIBLE);
         source.setTranslationZ(dp(activity, 1));
+        target.setTranslationZ(0f);
 
         AnimatorSet animation = new AnimatorSet();
-        animation.playTogether(
-                ObjectAnimator.ofFloat(source, View.TRANSLATION_X, 0f, distance),
-                ObjectAnimator.ofFloat(target, View.TRANSLATION_X, -distance * 0.32f, 0f));
-        animation.setDuration(320);
+        animation.playTogether(ObjectAnimator.ofFloat(source, View.TRANSLATION_X,
+                0f, width));
+        animation.setDuration(300);
         animation.setInterpolator(new FastOutSlowInInterpolator());
         runPageAnimation(animation, () -> completePage(target));
     }
@@ -587,6 +685,22 @@ public final class BridgeScreen {
     private float pageWidth() {
         int width = pageFrame == null ? 0 : pageFrame.getWidth();
         return width > 0 ? width : dp(activity, 360);
+    }
+
+    private float displayWidth() {
+        if (surfaceRoot != null && surfaceRoot.getWidth() > 0) return surfaceRoot.getWidth();
+        if (predictiveCard != null && predictiveCard.getWidth() > 0) return predictiveCard.getWidth();
+        return pageWidth();
+    }
+
+    private void applyBackCard(float progress) {
+        if (predictiveCard == null) return;
+        float value = Math.max(0f, Math.min(1f, progress));
+        float width = displayWidth();
+        predictiveCard.setScaleX(1f);
+        predictiveCard.setScaleY(1f);
+        predictiveCard.setTranslationX(width * value);
+        predictiveCard.setTranslationY(0f);
     }
 
     private void fillPageViewport(LinearLayout page) {
@@ -622,6 +736,27 @@ public final class BridgeScreen {
         if (scroll != null) scroll.setAnimationSampling(false);
     }
 
+    private void runPredictiveAnimation(AnimatorSet animator, Runnable completion) {
+        cancelPredictiveAnimation();
+        int token = ++predictiveAnimationToken;
+        predictiveAnimator = animator;
+        animator.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                if (token != predictiveAnimationToken) return;
+                predictiveAnimator = null;
+                completion.run();
+            }
+        });
+        animator.start();
+    }
+
+    private void cancelPredictiveAnimation() {
+        predictiveAnimationToken++;
+        AnimatorSet animator = predictiveAnimator;
+        predictiveAnimator = null;
+        if (animator != null) animator.cancel();
+    }
+
     private void completePage(LinearLayout target) {
         for (LinearLayout page : pages) {
             if (page != target) hidePage(page);
@@ -642,21 +777,25 @@ public final class BridgeScreen {
         page.setTranslationX(0f);
         page.setTranslationY(0f);
         page.setTranslationZ(0f);
+        clearCardTransform(page);
+    }
+
+    private void clearCardTransform(LinearLayout page) {
+        if (page == null) return;
         page.setScaleX(1f);
         page.setScaleY(1f);
     }
 
     private void discardPredictiveBack() {
-        if (!predictiveBack) return;
+        boolean prepared = predictivePrepared;
+        Runnable restoreTarget = predictiveRestore;
         predictiveBack = false;
-        if (predictiveTarget != null) hidePage(predictiveTarget);
-        if (predictiveSource != null) {
-            resetPage(predictiveSource);
-            predictiveSource.setVisibility(View.VISIBLE);
-            visiblePage = predictiveSource;
-        }
+        predictiveSnapshotPending = false;
+        predictiveFinishing = false;
+        cancelPredictiveAnimation();
+        removePredictiveOverlay();
         clearPredictivePages();
-        sampleBarsAfterLayout();
+        if (prepared && restoreTarget != null) restoreTarget.run();
     }
 
     /** Re-samples the page once the new chrome has been laid out. */
@@ -708,8 +847,30 @@ public final class BridgeScreen {
     }
 
     private void clearPredictivePages() {
+        predictiveSnapshotToken++;
         predictiveSource = null;
         predictiveTarget = null;
+        predictiveRestore = null;
+        predictivePrepare = null;
+        predictiveCompletion = null;
+        predictivePendingProgress = 0f;
+        predictiveSnapshotPending = false;
+        predictivePrepared = false;
+        predictiveFinishing = false;
+        lastPredictiveSampleProgress = -1f;
+        predictiveSampleFrames = 0;
+    }
+
+    private void removePredictiveOverlay() {
+        FrameLayout overlay = predictiveOverlay;
+        predictiveOverlay = null;
+        predictiveCard = null;
+        if (overlay != null && overlay.getParent() instanceof ViewGroup parent) {
+            parent.removeView(overlay);
+        }
+        Bitmap snapshot = predictiveBitmap;
+        predictiveBitmap = null;
+        if (snapshot != null && !snapshot.isRecycled()) snapshot.recycle();
     }
 
     private static void configureEdgeToEdge(AppCompatActivity activity) {

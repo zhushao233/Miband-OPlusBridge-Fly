@@ -110,8 +110,13 @@ public final class MainActivity extends AppCompatActivity {
     private BridgeScreen sleepProtectionPage;
     private BridgeScreen voiceAssistantPage;
     private BridgeScreen aboutPage;
+    private BridgeScreen donationPage;
     private int currentTabId = R.id.tab_device;
     private boolean secondaryPage;
+    private boolean secondaryClosing;
+    private BridgeScreen secondaryScreen;
+    private String secondaryTitle;
+    private Runnable secondaryAfterBack;
     private OnBackPressedCallback backCallback;
 
     private final List<View> boundViews = new ArrayList<>();
@@ -268,6 +273,7 @@ public final class MainActivity extends AppCompatActivity {
         sleepProtectionPage = screen.page();
         voiceAssistantPage = screen.page();
         aboutPage = screen.page();
+        donationPage = screen.page();
 
         buildDeviceTab();
         buildToolsTab();
@@ -280,6 +286,7 @@ public final class MainActivity extends AppCompatActivity {
         buildSleepProtectionPage();
         buildVoiceAssistantPage();
         buildAboutPage();
+        buildDonationPage();
         UiFont.applyAll(getWindow().getDecorView());
 
         if (state != null) {
@@ -288,13 +295,12 @@ public final class MainActivity extends AppCompatActivity {
         }
         backCallback = new OnBackPressedCallback(false) {
             @Override public void handleOnBackStarted(BackEventCompat event) {
-                if (addToHealthDialog != null || !secondaryPage) return;
-                BridgeScreen target = primaryPage(currentTabId);
-                if (target != null) screen.beginPredictiveBack(target.body);
+                if (addToHealthDialog != null || !secondaryPage || secondaryClosing) return;
+                startSecondaryBackPreview();
             }
 
             @Override public void handleOnBackProgressed(BackEventCompat event) {
-                if (addToHealthDialog == null && secondaryPage) {
+                if (addToHealthDialog == null && secondaryPage && event.getProgress() > 0f) {
                     screen.updatePredictiveBack(event.getProgress());
                 }
             }
@@ -306,7 +312,13 @@ public final class MainActivity extends AppCompatActivity {
             @Override public void handleOnBackPressed() {
                 if (addToHealthDialog != null) return;
                 if (secondaryPage) {
-                    showPrimaryTab(currentTabId, true, PageTransition.BACK);
+                    if (secondaryClosing) return;
+                    if (screen.hasPredictiveBack()) {
+                        secondaryClosing = true;
+                        screen.finishPredictiveBack(MainActivity.this::completeSecondaryBack);
+                    } else {
+                        closeSecondaryPage();
+                    }
                     return;
                 }
                 setEnabled(false);
@@ -344,10 +356,13 @@ public final class MainActivity extends AppCompatActivity {
     private void showPrimaryTab(int itemId, boolean scrollTop, PageTransition transition) {
         currentTabId = itemId;
         secondaryPage = false;
+        secondaryClosing = false;
+        secondaryScreen = null;
+        secondaryTitle = null;
+        secondaryAfterBack = null;
         BridgeScreen target = primaryPage(itemId);
         if (target == null) return;
-        screen.setPageChrome(itemId == R.id.tab_tools ? "工具"
-                : itemId == R.id.tab_settings ? "设置" : "主页", false, null);
+        screen.setPageChrome(primaryTitle(itemId), false, null);
         screen.setTabBarVisible(true);
         screen.checkTab(itemId);
         if (scrollTop) screen.scrollToTop();
@@ -357,6 +372,11 @@ public final class MainActivity extends AppCompatActivity {
         if (backCallback != null) backCallback.setEnabled(false);
     }
 
+    private String primaryTitle(int itemId) {
+        return itemId == R.id.tab_tools ? "工具"
+                : itemId == R.id.tab_settings ? "设置" : "主页";
+    }
+
     private BridgeScreen primaryPage(int itemId) {
         return itemId == R.id.tab_tools ? toolsPage
                 : itemId == R.id.tab_settings ? settingsPage : devicePage;
@@ -364,14 +384,63 @@ public final class MainActivity extends AppCompatActivity {
 
     private void showSecondaryPage(BridgeScreen page, String title, Runnable onBack) {
         secondaryPage = true;
-        screen.setPageChrome(title, true, () -> {
-            showPrimaryTab(currentTabId, true, PageTransition.BACK);
-            if (onBack != null) onBack.run();
-        });
+        secondaryClosing = false;
+        secondaryScreen = page;
+        secondaryTitle = title;
+        secondaryAfterBack = onBack;
+        applySecondaryChrome();
         screen.showPage(page.body, PageTransition.FORWARD, true);
         screen.setTabBarVisible(false);
         screen.scrollToTop();
         if (backCallback != null) backCallback.setEnabled(true);
+    }
+
+    private void applySecondaryChrome() {
+        if (secondaryTitle == null) return;
+        screen.setPageChrome(secondaryTitle, true, this::closeSecondaryPage);
+    }
+
+    private boolean startSecondaryBackPreview() {
+        BridgeScreen target = primaryPage(currentTabId);
+        if (target == null) return false;
+        return screen.beginPredictiveBack(target.body,
+                () -> preparePrimaryPreview(target),
+                this::restoreSecondaryPreview);
+    }
+
+    private void preparePrimaryPreview(BridgeScreen target) {
+        if (target == null) return;
+        screen.setPageChrome(primaryTitle(currentTabId), false, null);
+        screen.setTabBarVisible(true);
+        screen.checkTab(currentTabId);
+        screen.scrollToTop();
+        screen.preparePredictiveTarget(target.body);
+    }
+
+    private void restoreSecondaryPreview() {
+        if (!secondaryPage || secondaryScreen == null) return;
+        secondaryClosing = false;
+        applySecondaryChrome();
+        screen.setTabBarVisible(false);
+        screen.scrollToTop();
+        screen.preparePredictiveTarget(secondaryScreen.body);
+        if (backCallback != null) backCallback.setEnabled(true);
+    }
+
+    private void closeSecondaryPage() {
+        if (!secondaryPage || secondaryScreen == null || secondaryClosing) return;
+        if (!startSecondaryBackPreview()) {
+            showPrimaryTab(currentTabId, true, PageTransition.BACK);
+            return;
+        }
+        secondaryClosing = true;
+        screen.finishPredictiveBack(this::completeSecondaryBack, 320);
+    }
+
+    private void completeSecondaryBack() {
+        Runnable afterBack = secondaryAfterBack;
+        showPrimaryTab(currentTabId, true, PageTransition.NONE);
+        if (afterBack != null) afterBack.run();
     }
 
     @Override protected void onSaveInstanceState(Bundle outState) {
@@ -848,7 +917,7 @@ public final class MainActivity extends AppCompatActivity {
 
         settingsPage.heading(Copy.SETTINGS_HELP);
         LinearLayout about = settingsPage.card();
-        MiuixBasicView guide = settingsPage.navRow(about, Copy.SETTINGS_GUIDE, this::showSetupGuide);
+        MiuixBasicView guide = settingsPage.navRow(about, Copy.SETTINGS_GUIDE, this::openGuide);
         guide.setSummary(Copy.SETTINGS_GUIDE_SUMMARY);
         MiuixBasicView onboarding = settingsPage.navRow(about,
                 Copy.SETTINGS_ONBOARDING, this::replayOnboarding);
@@ -1685,20 +1754,95 @@ public final class MainActivity extends AppCompatActivity {
         TextView name = text(20, R.color.on_primary, true);
         name.setText(Copy.APP_NAME);
         labels.addView(name);
-        TextView version = text(13, R.color.on_primary, false);
-        version.setText(Copy.VERSION_PREFIX + BuildConfig.VERSION_NAME);
-        version.setAlpha(0.82f);
-        LinearLayout.LayoutParams versionParams = new LinearLayout.LayoutParams(-2, -2);
-        versionParams.topMargin = dp(4);
-        labels.addView(version, versionParams);
         header.addView(labels, new LinearLayout.LayoutParams(0, -2, 1f));
 
         addWithMargins(aboutPage.body, header, 16, 16, 16, 8);
+
+        LinearLayout versionCard = aboutPage.card();
+        MiuixBasicView updateRow = aboutPage.navRow(versionCard, Copy.ABOUT_VERSION_TITLE, () -> { });
+        updateRow.setSummary(BuildConfig.VERSION_NAME + "#b" + BuildConfig.VERSION_CODE);
+        updateRow.setTip(Copy.ABOUT_CHECK_UPDATE);
+        Drawable info = ContextCompat.getDrawable(this, R.drawable.ic_info);
+        if (info != null) {
+            info = info.mutate();
+            info.setTint(color(R.color.on_surface));
+        }
+        updateRow.setIcon(info);
+        Drawable refresh = ContextCompat.getDrawable(this, R.drawable.ic_sync);
+        if (refresh != null) {
+            refresh = refresh.mutate();
+            refresh.setTint(color(R.color.accent));
+        }
+        updateRow.setIndicator(refresh);
+        updateRow.getIndicatorView().setLayoutParams(
+                new LinearLayout.LayoutParams(dp(18), dp(18)));
+        updateRow.getTipView().setTextColor(color(R.color.accent));
+        updateRow.getTipView().setTextSize(15);
+        UiFont.apply(updateRow.getTipView(), UiFont.MEDIUM);
+        updateRow.setOnClickListener(view -> checkUpdate(updateRow));
+
         aboutPage.heading(Copy.ABOUT_COMMUNITY);
         LinearLayout community = aboutPage.card();
         MiuixBasicView telegram = aboutPage.navRow(community, Copy.TELEGRAM_CHANNEL,
                 this::openTelegramChannel);
         telegram.setSummary(Copy.TELEGRAM_CHANNEL_SUMMARY);
+
+        aboutPage.heading(Copy.ABOUT_SUPPORT);
+        LinearLayout support = aboutPage.card();
+        MiuixBasicView donation = aboutPage.navRow(support, Copy.ABOUT_DONATION,
+                () -> showSecondaryPage(donationPage, Copy.ABOUT_DONATION_PAGE, null));
+        donation.setSummary(Copy.ABOUT_DONATION_SUMMARY);
+        donation.setIcon(rowIcon(R.drawable.ic_donation));
+    }
+
+    private void buildDonationPage() {
+        LinearLayout card = donationPage.card();
+        ImageView qr = new ImageView(this);
+        qr.setImageResource(R.drawable.donation_qr);
+        qr.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        qr.setAdjustViewBounds(true);
+        qr.setContentDescription(Copy.ABOUT_DONATION_PAGE);
+        qr.setBackground(BridgeScreen.roundedRect(color(R.color.surface_variant), dp(16), 0, 0));
+        qr.setClipToOutline(true);
+        addWithMargins(card, qr, 16, 16, 16, 8);
+        donationPage.caption(card, getString(R.string.donation_notice));
+    }
+
+    private void checkUpdate(MiuixBasicView row) {
+        if (isDestroyed() || worker.isShutdown() || !row.isEnabled()) return;
+        row.setEnabled(false);
+        TextView tip = row.getTipView();
+        tip.setText(Copy.ABOUT_CHECKING);
+        worker.execute(() -> {
+            String message;
+            String url = null;
+            try {
+                UpdateChecker.Result latest = UpdateChecker.check(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME);
+                if (latest.newer()) {
+                    message = "有新版本 " + latest.versionName() + "（" + latest.versionCode() + "）。当前 "
+                            + BuildConfig.VERSION_NAME + "。";
+                    if (!latest.notes().isBlank()) message += "\n" + latest.notes();
+                    url = latest.htmlUrl();
+                } else {
+                    message = "已是最新：" + BuildConfig.VERSION_NAME + "（" + BuildConfig.VERSION_CODE + "）。";
+                }
+            } catch (Exception failure) {
+                message = "检查更新中断：" + failure.getClass().getSimpleName() + "。联网后再点一次。";
+            }
+            String open = url;
+            String text = message;
+            main.post(() -> {
+                if (isDestroyed()) return;
+                row.setEnabled(true);
+                tip.setText(Copy.ABOUT_CHECK_UPDATE);
+                Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+                if (open != null) {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(open)));
+                    } catch (RuntimeException ignored) { }
+                }
+            });
+        });
     }
 
     private void openTelegramChannel() {
@@ -1707,6 +1851,15 @@ public final class MainActivity extends AppCompatActivity {
             startActivity(intent);
         } catch (ActivityNotFoundException missing) {
             Toast.makeText(this, Copy.TELEGRAM_CHANNEL_FALLBACK, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void openGuide() {
+        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(Copy.GUIDE_URL));
+        try {
+            startActivity(intent);
+        } catch (ActivityNotFoundException missing) {
+            Toast.makeText(this, Copy.GUIDE_FALLBACK, Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -1823,7 +1976,7 @@ public final class MainActivity extends AppCompatActivity {
 
     private void showSetupGuide() {
         new MaterialAlertDialogBuilder(this)
-                .setTitle("使用说明")
+                .setTitle(Copy.SETTINGS_GUIDE)
                 .setMessage(Copy.GUIDE)
                 .setPositiveButton("好的", null)
                 .show();
@@ -1899,12 +2052,9 @@ public final class MainActivity extends AppCompatActivity {
                 send.putExtra(Intent.EXTRA_STREAM, uri);
                 send.putExtra(Intent.EXTRA_SUBJECT, Copy.DEBUG_LOG_SUBJECT);
                 send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                Intent qq = new Intent(send);
-                qq.setPackage("com.tencent.mobileqq");
                 main.post(() -> {
                     if (isDestroyed()) return;
-                    if (qq.resolveActivity(getPackageManager()) != null) startActivity(qq);
-                    else startActivity(Intent.createChooser(send, "发送桥接调试日志"));
+                    startActivity(Intent.createChooser(send, "发送桥接调试日志"));
                 });
             } catch (Exception failure) {
                 main.post(() -> {

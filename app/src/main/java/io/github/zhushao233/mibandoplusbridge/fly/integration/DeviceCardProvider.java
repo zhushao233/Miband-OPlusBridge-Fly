@@ -51,6 +51,14 @@ public final class DeviceCardProvider extends ContentProvider {
         if (!uidHas(uid, HEALTH)) throw new SecurityException("DEVICE_SYNC_CALLER_NOT_AUTHORIZED");
     }
 
+    private void requireHealthOrHost() {
+        int uid = Binder.getCallingUid();
+        if (uid == Process.myUid()) return;
+        if (!uidHas(uid, HEALTH) && !uidHas(uid, HOST)) {
+            throw new SecurityException("DEVICE_CARD_CALLER_NOT_AUTHORIZED");
+        }
+    }
+
     private boolean uidHas(int uid, String packageName) {
         return HostIdentity.uidHas(getContext(), uid, packageName);
     }
@@ -172,24 +180,50 @@ public final class DeviceCardProvider extends ContentProvider {
     }
 
     private static volatile boolean sessionYield;
+    static final long YIELD_LEASE_MS = 10 * 60_000L;
+    static final long YIELD_RENEW_MIN_MS = 30_000L;
+    /** The device-space card list is authoritative while it is being rendered. */
+    static final long HEALTH_SEEN_LEASE_MS = 5 * 60_000L;
+    static final long HEALTH_RENEW_MIN_MS = 30_000L;
 
     private boolean spaceYielded() {
         int bootCount = currentBootCount(getContext());
-        if (bootCount < 0) return sessionYield;
         try {
             var space = io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs.open(getContext(), "space-card");
-            return SpaceYield.shouldYield(
-                    space.getBoolean("yield", false), space.getInt("bootCount", -1), bootCount);
+            return yielded(space, bootCount, android.os.SystemClock.elapsedRealtime());
         } catch (RuntimeException ignored) {
             return false;
         }
     }
 
+    /** The list or a real SDK card must be recent; a Health database row alone is not evidence. */
+    static boolean yielded(io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs space,
+                           int bootCount, long nowMs) {
+        if (SpaceYield.listPresent(space.getBoolean("healthPresent", false),
+                space.getLong("healthAtMs", 0L), nowMs, HEALTH_SEEN_LEASE_MS)) {
+            return true;
+        }
+        if (bootCount < 0) return sessionYield;
+        return SpaceYield.shouldYield(
+                space.getBoolean("yield", false), space.getInt("bootCount", -1), bootCount,
+                space.getLong("yieldAtMs", 0L), nowMs, YIELD_LEASE_MS);
+    }
+
     static final class SpaceYield {
         private SpaceYield() {}
 
-        static boolean shouldYield(boolean yield, int storedBootCount, int currentBootCount) {
-            return yield && currentBootCount >= 0 && storedBootCount == currentBootCount;
+        static boolean shouldYield(boolean yield, int storedBootCount, int currentBootCount,
+                                   long yieldAtMs, long nowMs, long leaseMs) {
+            return yield && currentBootCount >= 0 && storedBootCount == currentBootCount
+                    && yieldAtMs > 0 && nowMs >= yieldAtMs && nowMs - yieldAtMs <= leaseMs;
+        }
+
+        static boolean listPresent(boolean present, long atMs, long nowMs, long leaseMs) {
+            return present && atMs > 0 && nowMs >= atMs && nowMs - atMs <= leaseMs;
+        }
+
+        static boolean writtenBefore(long atMs, long sinceMs) {
+            return atMs > 0 && (sinceMs <= 0 || atMs < sinceMs);
         }
     }
 
@@ -291,15 +325,90 @@ public final class DeviceCardProvider extends ContentProvider {
                     return Bundle.EMPTY;
                 }
                 var space = io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs.open(getContext(), "space-card");
-                if (SpaceYield.shouldYield(space.getBoolean("yield", false),
-                        space.getInt("bootCount", -1), bootCount) == yield) {
+                long now = android.os.SystemClock.elapsedRealtime();
+                boolean stored = space.getBoolean("yield", false);
+                long storedAt = space.getLong("yieldAtMs", 0L);
+                boolean current = SpaceYield.shouldYield(stored,
+                        space.getInt("bootCount", -1), bootCount, storedAt, now, YIELD_LEASE_MS);
+                if (!yield && !stored && storedAt == 0L) {
                     return Bundle.EMPTY;
                 }
+                // A live lease is refreshed by Health, but not on every snapshot. Skip the write
+                // when the stored lease is still recent.
+                if (yield && current && now - storedAt < YIELD_RENEW_MIN_MS) return Bundle.EMPTY;
+                boolean changed = stored != yield || current != yield;
                 space.edit()
                         .putBoolean("yield", yield)
                         .putInt("bootCount", bootCount)
+                        .putLong("yieldAtMs", yield ? now : 0L)
                         .commit();
-                getContext().getContentResolver().notifyChange(URI, null);
+                if (changed) getContext().getContentResolver().notifyChange(URI, null);
+                return Bundle.EMPTY;
+            } finally {
+                Binder.restoreCallingIdentity(identity);
+            }
+        }
+        if ("spaceSessionReset".equals(method)) {
+            requireHealthOrHost();
+            long sinceMs = extras == null ? 0L : extras.getLong("sinceMs", 0L);
+            long identity = Binder.clearCallingIdentity();
+            try {
+                var space = io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs.open(getContext(), "space-card");
+                long now = android.os.SystemClock.elapsedRealtime();
+                int bootCount = currentBootCount(getContext());
+                boolean before = yielded(space, bootCount, now);
+                long healthAtMs = space.getLong("healthAtMs", 0L);
+                long yieldAtMs = space.getLong("yieldAtMs", 0L);
+                boolean healthStale = SpaceYield.writtenBefore(healthAtMs, sinceMs);
+                boolean yieldStale = SpaceYield.writtenBefore(yieldAtMs, sinceMs);
+                android.util.Log.i("OplusBandBridge", "DEVICE_CARD_SESSION_VALUES since=" + sinceMs
+                        + " healthAt=" + healthAtMs + " yieldAt=" + yieldAtMs
+                        + " healthStale=" + healthStale + " yieldStale=" + yieldStale);
+                if (healthStale) {
+                    space.edit()
+                            .putBoolean("healthPresent", false)
+                            .putLong("healthAtMs", 0L)
+                            .commit();
+                }
+                if (yieldStale) {
+                    sessionYield = false;
+                    space.edit()
+                            .putBoolean("yield", false)
+                            .putLong("yieldAtMs", 0L)
+                            .commit();
+                }
+                if (before != yielded(space, bootCount, now)) {
+                    getContext().getContentResolver().notifyChange(URI, null);
+                }
+                Bundle result = new Bundle();
+                result.putBoolean("cleared", healthStale || yieldStale);
+                return result;
+            } finally {
+                Binder.restoreCallingIdentity(identity);
+            }
+        }
+        if ("spaceHealthCard".equals(method)) {
+            requireHealthOrHost();
+            boolean present = extras != null && extras.getBoolean("present");
+            long identity = Binder.clearCallingIdentity();
+            try {
+                var space = io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs.open(getContext(), "space-card");
+                long now = android.os.SystemClock.elapsedRealtime();
+                boolean stored = space.getBoolean("healthPresent", false);
+                long storedAt = space.getLong("healthAtMs", 0L);
+                int bootCount = currentBootCount(getContext());
+                boolean before = yielded(space, bootCount, now);
+                if (stored == present && storedAt > 0 && now >= storedAt
+                        && now - storedAt < HEALTH_RENEW_MIN_MS) {
+                    return Bundle.EMPTY;
+                }
+                space.edit()
+                        .putBoolean("healthPresent", present)
+                        .putLong("healthAtMs", now)
+                        .commit();
+                if (before != yielded(space, bootCount, now)) {
+                    getContext().getContentResolver().notifyChange(URI, null);
+                }
                 return Bundle.EMPTY;
             } finally {
                 Binder.restoreCallingIdentity(identity);

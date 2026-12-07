@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="xposed_description">把小米运动健康里的 SPP 手环接到 ColorOS 设备空间和 OPPO 健康。</string>
+    <string name="donation_notice">如果这个项目帮到了你，可以请我喝杯咖啡（完全自愿，与功能和使用权无关）。\n本项目仍以 AGPL-3.0-or-later 授权，赞赏不改变任何许可证权利。\n赞赏归本 fork 维护者，与上游作者无关</string>
 </resources>

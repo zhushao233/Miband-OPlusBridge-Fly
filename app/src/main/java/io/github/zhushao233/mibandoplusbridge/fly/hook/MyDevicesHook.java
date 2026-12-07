@@ -40,6 +40,9 @@ public final class MyDevicesHook {
     private static final String CARRIED_OBSERVER = "mydevices.cardObserver";
     private static final String CARRIED_CARD = "mydevices.cardId";
     private static volatile ObserverSession active;
+    private static volatile Object agentInstance;
+    private static Runnable ensureObserverTick;
+    private static Handler agentHandler;
 
     private MyDevicesHook() {}
 
@@ -54,7 +57,9 @@ public final class MyDevicesHook {
         hookPlaceholderIcon(context, hostLoader);
         hookCardIcon(context, hostLoader);
         hookCardPicture(context, hostLoader);
+        hookDeviceCardList(context, hostLoader);
         if (!"com.heytap.mydevices".equals(process)) return;
+        resetSpaceSession(context);
         Class<?> deviceApp = Class.forName("com.oplus.mydevices.domain.entities.config.DeviceApp", false, hostLoader);
         Class<?> deletion = Class.forName("com.oplus.mydevices.domain.entities.config.DelDeviceMethod", false, hostLoader);
         // Min app and OS versions stay 0. Build 17.4 filters on the installed versionCode and ColorOS version, so a pinned 36 drops the card on a newer OS.
@@ -65,6 +70,17 @@ public final class MyDevicesHook {
         Method packageName = deviceApp.getMethod("getPackageName");
         Class<?> manager = Class.forName(MANAGER, false, hostLoader);
         Class<?> agent = Class.forName(APP_AGENT, false, hostLoader);
+        for (java.lang.reflect.Constructor<?> constructor : agent.getDeclaredConstructors()) {
+            try {
+                XposedBridge.hookMethod(constructor, new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam param) {
+                        agentInstance = param.thisObject;
+                        rememberAgent(param.thisObject);
+                    }
+                });
+            } catch (Throwable ignored) {
+            }
+        }
         Method cache = cacheList(manager);
         Method support = method(manager, "getSupportDeviceApplications");
         Method register = registerMethod(agent);
@@ -109,12 +125,54 @@ public final class MyDevicesHook {
         if (observerType.isInstance(carried)) register(context, carried, removed, added, updated);
         XposedBridge.hookMethod(register, new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
+                agentInstance = param.thisObject;
                 if (!param.hasThrowable() && PACKAGE.equals(param.args[0])
                         && observerType.isInstance(param.args[1])) {
+                    HookRuntime.log("DEVICE_CARD_OBSERVER_ADDED");
                     register(context, param.args[1], removed, added, updated);
                 }
             }
         });
+        // The host can register before this hook is installed. Ask it for the observer that is
+        // already bound to this package, and retry whenever an agent instance becomes visible.
+        ensureObserverTick = () -> {
+            Object instance = agentInstance;
+            if (instance == null || active != null) return;
+            try {
+                Object observer = XposedHelpers.callMethod(instance, "getDeviceAppObserver", PACKAGE);
+                if (observerType.isInstance(observer)) {
+                    HookRuntime.log("DEVICE_CARD_OBSERVER_RECOVERED");
+                    register(context, observer, removed, added, updated);
+                }
+            } catch (Throwable failure) {
+                HookRuntime.log("DEVICE_CARD_OBSERVER_RECOVER_UNAVAILABLE "
+                        + failure.getClass().getSimpleName());
+            }
+        };
+        try {
+            XposedHelpers.findAndHookMethod(agent, "getDeviceAppObserver", String.class,
+                    new XC_MethodHook() {
+                        @Override protected void afterHookedMethod(MethodHookParam param) {
+                            if (!PACKAGE.equals(param.args[0]) || param.hasThrowable()) return;
+                            agentInstance = param.thisObject;
+                            Object observer = param.getResult();
+                            if (!observerType.isInstance(observer)) return;
+                            HookRuntime.log("DEVICE_CARD_OBSERVER_LOOKUP");
+                            register(context, observer, removed, added, updated);
+                        }
+                    });
+        } catch (Throwable missing) {
+            HookRuntime.log("DEVICE_CARD_OBSERVER_LOOKUP_HOOK_UNAVAILABLE");
+        }
+        try {
+            XposedHelpers.findAndHookMethod(agent, "getAppAgents", new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    agentInstance = param.thisObject;
+                    rememberAgent(param.thisObject);
+                }
+            });
+        } catch (Throwable ignored) {
+        }
         XposedBridge.hookMethod(unregister, new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam param) {
                 if (!PACKAGE.equals(param.args[0])) return;
@@ -125,6 +183,174 @@ public final class MyDevicesHook {
         HookRuntime.log("DEVICE_CARD_BIND cache=" + cache.getName()
                 + " register=" + register.getName()
                 + " observer=" + observerType.getName());
+        rememberAgent(agentInstance);
+    }
+
+    /** A new MyDevices generation has not re-added the bridge card yet; drop the old lease. */
+    private static void resetSpaceSession(Context context) {
+        Handler target = listHandler();
+        if (target == null) {
+            resetSpaceSessionNow(context);
+            return;
+        }
+        target.post(() -> resetSpaceSessionNow(context));
+    }
+
+    private static void resetSpaceSessionNow(Context context) {
+        try {
+            android.os.Bundle extras = new android.os.Bundle();
+            extras.putLong("sinceMs", android.os.Process.getStartElapsedRealtime());
+            android.os.Bundle result = context.getContentResolver().call(
+                    DeviceCardProvider.URI, "spaceSessionReset", null, extras);
+            boolean cleared = result != null && result.getBoolean("cleared");
+            HookRuntime.log("DEVICE_CARD_SESSION_RESET cleared=" + cleared);
+        } catch (Throwable failure) {
+            HookRuntime.log("DEVICE_CARD_SESSION_RESET_UNAVAILABLE "
+                    + failure.getClass().getSimpleName());
+        }
+    }
+
+    private static void rememberAgent(Object instance) {
+        if (instance == null) return;
+        Runnable ensure = ensureObserverTick;
+        if (ensure == null) return;
+        Handler handler = agentHandler();
+        handler.removeCallbacks(ensure);
+        handler.postDelayed(ensure, 500L);
+    }
+
+    private static synchronized Handler agentHandler() {
+        if (agentHandler == null) {
+            agentHandler = new Handler(HookRuntime.thread("band-device-agent").getLooper());
+        }
+        return agentHandler;
+    }
+
+    private static Handler listHandler;
+    private static String lastListState;
+
+    private static synchronized Handler listHandler() {
+        if (listHandler == null) {
+            listHandler = new Handler(HookRuntime.thread("band-device-list").getLooper());
+        }
+        return listHandler;
+    }
+
+    /** The rendered card list is the ground truth for whether Health already shows this band. */
+    private static void hookDeviceCardList(Context context, ClassLoader loader) {
+        Class<?> activity;
+        try {
+            activity = Class.forName(
+                    "com.oplus.mydevices.deviceui.devicecard.DeviceCardHomeActivity", false, loader);
+        } catch (Throwable missing) {
+            return;
+        }
+        Method setter = null;
+        for (Method method : activity.getDeclaredMethods()) {
+            if (!"s1".equals(method.getName())) continue;
+            Class<?>[] params = method.getParameterTypes();
+            if (params.length == 3 && params[0] == List.class
+                    && params[1] == boolean.class && params[2] == boolean.class) {
+                setter = method;
+                break;
+            }
+        }
+        if (setter == null) {
+            HookRuntime.log("DEVICE_CARD_LIST_HOOK_UNAVAILABLE");
+            return;
+        }
+        XposedBridge.hookMethod(setter, new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam param) {
+                if (!(param.args[0] instanceof List<?> list)) return;
+                List<Object> copy = new ArrayList<>(list);
+                listHandler().post(() -> reportCardList(context, copy));
+            }
+        });
+        HookRuntime.log("DEVICE_CARD_LIST_HOOK s1");
+    }
+
+    private static void reportCardList(Context context, List<Object> items) {
+        String mac = "";
+        String name = "";
+        String modelId = "";
+        String deviceId = "";
+        try {
+            android.os.Bundle display = context.getContentResolver().call(
+                    DeviceCardProvider.URI, "bandDisplay", null, null);
+            if (display != null) {
+                mac = text(display.getString("mac", ""));
+                name = text(display.getString("name", ""));
+                modelId = text(display.getString("modelId", ""));
+                deviceId = text(display.getString("deviceId", ""));
+            }
+        } catch (Throwable failure) {
+            HookRuntime.log("DEVICE_CARD_LIST_DISPLAY_UNAVAILABLE "
+                    + failure.getClass().getSimpleName());
+            return;
+        }
+        if (mac.isEmpty()) return;
+        String healthId = cardId(mac);
+        String normalizedName = name.replace(" ", "");
+        boolean health = false;
+        boolean bridge = false;
+        String sample = "";
+        for (Object item : items) {
+            String id = stringMethod(item, "getId");
+            String pkg = stringMethod(item, "getPackageName");
+            String itemName = stringMethod(item, "getName");
+            String itemModel = stringMethod(item, "getModelId");
+            boolean ours = PACKAGE.equals(pkg)
+                    || (!deviceId.isEmpty() && deviceId.equals(id))
+                    || id.startsWith("miband11_");
+            boolean sameBand = healthId.equals(id)
+                    || (!modelId.isEmpty() && modelId.equals(itemModel))
+                    || (!normalizedName.isEmpty()
+                    && normalizedName.equals(itemName.replace(" ", "")));
+            if (ours) bridge = true;
+            else if (sameBand) health = true;
+            if (sample.isEmpty() && (ours || sameBand)) {
+                sample = "id=" + id + " pkg=" + pkg + " model=" + itemModel + " name=" + itemName;
+            }
+        }
+        String state = "health=" + health + " bridge=" + bridge + " size=" + items.size();
+        if (!state.equals(lastListState)) {
+            lastListState = state;
+            HookRuntime.log("DEVICE_CARD_LIST " + state
+                    + (sample.isEmpty() ? "" : " " + sample));
+        }
+        try {
+            android.os.Bundle extras = new android.os.Bundle();
+            extras.putBoolean("present", health);
+            context.getContentResolver().call(DeviceCardProvider.URI, "spaceHealthCard", null, extras);
+        } catch (Throwable failure) {
+            HookRuntime.log("DEVICE_CARD_LIST_REPORT_UNAVAILABLE "
+                    + failure.getClass().getSimpleName());
+        }
+    }
+
+    private static String stringMethod(Object target, String name) {
+        try {
+            Object value = XposedHelpers.callMethod(target, name);
+            return value == null ? "" : String.valueOf(value);
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static String text(String value) {
+        return value == null ? "" : value;
+    }
+
+    private static String cardId(String mac) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("MD5")
+                    .digest(mac.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte value : digest) hex.append(String.format(java.util.Locale.US, "%02x", value & 0xff));
+            return hex.toString();
+        } catch (java.security.NoSuchAlgorithmException missing) {
+            return "";
+        }
     }
 
     /** Device space reads this cache. The method is {@code j} on 16 and {@code f} on 17; the return type stayed. */
