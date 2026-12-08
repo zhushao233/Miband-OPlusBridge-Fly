@@ -399,7 +399,7 @@ public final class BandLiveServiceStandbyTest {
 
     private static long localMillis(int year, int month, int day, int hour, int minute, int second) {
         return java.time.LocalDateTime.of(year, month, day, hour, minute, second)
-                .atZone(ZONE).toInstant().toEpochMilli();
+                .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
     }
 
     private static final class FakeScheduledFuture implements ScheduledFuture<Object> {
