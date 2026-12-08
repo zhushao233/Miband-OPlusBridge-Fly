@@ -53,6 +53,10 @@ public final class RootFreezeGuard {
         return new File(context.getNoBackupFilesDir(), ENABLE_FLAG);
     }
 
+    private static File lockFile(Context context) {
+        return new File(context.getNoBackupFilesDir(), LOCK_FILE);
+    }
+
     /**
      * The whole guard, one shell script. Fixed package and class names only, so no caller string
      * reaches the shell.
@@ -158,8 +162,9 @@ public final class RootFreezeGuard {
     }
 
     /**
-     * Drops the flag so the shell leaves on its next turn, and removes its lock. Used when the band
-     * is handed back to the official app or unregistered.
+     * Drops the flag so the shell leaves on its next turn. The live shell removes its own lock on
+     * exit; when no tracked shell is alive, remove a stale lock here instead. Used when the band is
+     * handed back to the official app or unregistered.
      */
     public static void stop(Context context) {
         if (context == null) return;
@@ -167,9 +172,16 @@ public final class RootFreezeGuard {
         try {
             if (enableFlag(app).delete()) SessionLog.line(app, "FREEZE_GUARD stopping");
         } catch (RuntimeException ignored) { }
+        Process running;
         synchronized (LOCK) {
+            running = process;
             started = false;
             process = null;
+        }
+        if (running == null || !isAlive(running)) {
+            try {
+                if (lockFile(app).delete()) SessionLog.line(app, "FREEZE_GUARD lock-cleared");
+            } catch (RuntimeException ignored) { }
         }
     }
 

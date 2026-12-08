@@ -24,8 +24,8 @@ import java.util.WeakHashMap;
  * Asks home cards already on screen to read again, and replaces the step number the step card
  * publishes with the band's total.
  *
- * <p>The step card takes its big number from {@code StepCardViewModel.m}, an {@code OLiveData}
- * that {@code StepCardViewModel$fetchTodayDbStep$1} fills from a table 1002 aggregate read with
+ * <p>The step card takes its big number from a today-total LiveData that
+ * {@code StepCardViewModel$fetchTodayDbStep$1} fills from a table 1002 aggregate read with
  * {@code setReadSportMode(-2)}. That aggregate adds the phone's own pedometer minutes to every
  * device row, so the band's total arrives on screen already summed with the phone's. Rewriting the
  * value on the way into that one LiveData shows the band's number without touching the database,
@@ -36,15 +36,15 @@ public final class OHealthHomeMetricHook {
     private static final String BASE = "com.heytap.health.main.card.common.HealthBaseCard";
     private static final String BASE_6117 = "mz.c";
     private static final String CARD_PREFIX = "com.heytap.health.main.card.";
-    /** ViewModel behind the home step card. Its {@code m} field is the today-total LiveData. */
+    /** ViewModel behind the home step card. Current builds name the field {@code todayDbStep}. */
     private static final String STEP_VIEW_MODEL = "com.heytap.health.main.viewmodel.StepCardViewModel";
-    private static final String STEP_TOTAL_FIELD = "m";
+    private static final String[] STEP_TOTAL_FIELDS = {"todayDbStep", "m"};
     /**
-     * The four-ring card that the home screen actually draws. Its {@code j} LiveData carries a
-     * {@code DailyActivityDayBean}, and that bean's step field is the big number.
+     * The four-ring card that the home screen actually draws. Current builds name the LiveData
+     * {@code data}; the bean it carries has the step field used for the big number.
      */
     private static final String RING_VIEW_MODEL = "com.heytap.health.daily.viewmodel.DailyActivityCardViewModel";
-    private static final String RING_FIELD = "j";
+    private static final String[] RING_FIELDS = {"data", "j"};
     /** Bean published by that LiveData, and the field inside it that holds the big number. */
     private static final String RING_BEAN = "com.heytap.health.daily.bean.DailyActivityDayBean";
     private static final String RING_STEP_NAME = "currentStep";
@@ -133,8 +133,8 @@ public final class OHealthHomeMetricHook {
      * host total with the band's.
      */
     private static void installStepTotal(ClassLoader loader) {
-        installLiveTotal(loader, STEP_VIEW_MODEL, STEP_TOTAL_FIELD, false);
-        installLiveTotal(loader, RING_VIEW_MODEL, RING_FIELD, true);
+        installLiveTotal(loader, STEP_VIEW_MODEL, STEP_TOTAL_FIELDS, false);
+        installLiveTotal(loader, RING_VIEW_MODEL, RING_FIELDS, true);
     }
 
     /**
@@ -142,16 +142,21 @@ public final class OHealthHomeMetricHook {
      * every value that goes through it. The plain step card publishes a {@code Long}; the ring card
      * publishes a bean, which carries the same number as a field.
      */
-    private static void installLiveTotal(ClassLoader loader, String viewModelName, String field,
+    private static void installLiveTotal(ClassLoader loader, String viewModelName, String[] fields,
             boolean beanCarrier) {
         Class<?> viewModel;
         Field total;
         try {
             viewModel = Class.forName(viewModelName, false, loader);
-            total = XposedHelpers.findField(viewModel, field);
+            total = findField(viewModel, fields);
         } catch (Throwable unavailable) {
             HookRuntime.log("OHEALTH_HOME_STEP_TOTAL_SKIP " + viewModelName + " "
                     + unavailable.getClass().getSimpleName());
+            return;
+        }
+        if (total == null) {
+            HookRuntime.log("OHEALTH_HOME_STEP_TOTAL_SKIP " + viewModelName + " "
+                    + String.join("/", fields));
             return;
         }
         if (beanCarrier && !resolveRingStep(loader)) return;
@@ -169,11 +174,23 @@ public final class OHealthHomeMetricHook {
                 }
             });
             HookRuntime.log("OHEALTH_HOME_STEP_TOTAL_CTOR_HOOKED " + viewModel.getName()
-                    + "#" + field + "/" + beanCarrier);
+                    + "#" + total.getName() + "/" + beanCarrier);
         } catch (Throwable unavailable) {
             HookRuntime.log("OHEALTH_HOME_STEP_TOTAL_SKIP " + viewModelName + " "
                     + unavailable.getClass().getSimpleName());
         }
+    }
+
+    /** Resolve the first field name that exists, so a host rename keeps the older builds working. */
+    static Field findField(Class<?> type, String... names) {
+        for (String name : names) {
+            try {
+                return XposedHelpers.findField(type, name);
+            } catch (Throwable missing) {
+                // Try the next shape.
+            }
+        }
+        return null;
     }
 
     /** The step field and its setter on the ring card's bean. Absent means the bean shape moved. */

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package io.github.zhushao233.mibandoplusbridge.fly.hook;
 
+import java.lang.reflect.Field;
 import org.junit.Test;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 
 public final class OHealthHomeMetricHookTest {
     private static final java.time.ZoneId ZONE = java.time.ZoneId.of("Asia/Shanghai");
@@ -33,6 +35,18 @@ public final class OHealthHomeMetricHookTest {
     @Test public void aValueThatIsNotANumberIsLeftAlone() {
         assertEquals(-1, OHealthHomeMetricHook.stepTotal(null, 5423, EARLIER_TODAY, NOW, ZONE));
         assertEquals(-1, OHealthHomeMetricHook.stepTotal("5423", 5423, EARLIER_TODAY, NOW, ZONE));
+    }
+
+    /**
+     * The shipped Health build renamed {@code m}/{@code j} to {@code todayDbStep}/{@code data}.
+     * Prefer the current names but keep the old fields as a fallback for older hosts.
+     */
+    @Test public void theCurrentStepFieldWinsAndTheLegacyFieldStillFallsBack() {
+        Field current = OHealthHomeMetricHook.findField(CurrentStepViewModel.class, "todayDbStep", "m");
+        assertEquals("todayDbStep", current.getName());
+        Field legacy = OHealthHomeMetricHook.findField(LegacyStepViewModel.class, "todayDbStep", "m");
+        assertEquals("m", legacy.getName());
+        assertNull(OHealthHomeMetricHook.findField(NoStepField.class, "todayDbStep", "m"));
     }
 
     /**
@@ -77,5 +91,18 @@ public final class OHealthHomeMetricHookTest {
 
     static final class NoDefaultConstructor {
         NoDefaultConstructor(int ignored) { }
+    }
+
+    static final class CurrentStepViewModel {
+        Object todayDbStep;
+        Object m;
+    }
+
+    static final class LegacyStepViewModel {
+        Object m;
+    }
+
+    static final class NoStepField {
+        Object other;
     }
 }

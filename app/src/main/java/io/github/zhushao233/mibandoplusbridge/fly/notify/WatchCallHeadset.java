@@ -24,6 +24,7 @@ public final class WatchCallHeadset {
     private static BluetoothHeadset headset;
     private static WatchCallRoute.Link wanted = WatchCallRoute.Link.NONE;
     private static boolean receiverRegistered;
+    /** A profile-proxy request was accepted; its callback may still be outstanding. */
     private static boolean proxyRequested;
     /** The last (link, profile state, audio state) actually acted on. Stops the broadcast loop. */
     private static String lastFingerprint;
@@ -164,10 +165,12 @@ public final class WatchCallHeadset {
         BluetoothHeadset proxied = headset;
         headset = null;
         lastFingerprint = null;
-        if (!proxyRequested) return;
+        // A request may have been withdrawn before its callback arrived. In that case proxied is
+        // null and proxyRequested stays true until onServiceConnected hands us a handle to close.
+        if (proxied == null) return;
         proxyRequested = false;
         BluetoothAdapter current = adapter;
-        if (current == null || proxied == null) return;
+        if (current == null) return;
         try {
             current.closeProfileProxy(BluetoothProfile.HEADSET, proxied);
         } catch (RuntimeException ignored) { /* The bluetooth stack may already be gone. */ }

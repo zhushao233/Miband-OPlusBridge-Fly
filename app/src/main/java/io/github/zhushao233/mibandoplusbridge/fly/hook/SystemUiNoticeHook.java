@@ -204,7 +204,8 @@ public final class SystemUiNoticeHook {
 
     /**
      * Fallback for a SystemUI whose predicate names all moved: drop the entry from the list the
-     * dismissal runs over. The row still starts to slide, then returns.
+     * dismissal runs over. The row still starts to slide, then returns. Android 17 has a second
+     * boolean argument on this method, so only the list parameter is required here.
      */
     private static String installDismissFilter(ClassLoader loader) {
         try {
@@ -212,7 +213,7 @@ public final class SystemUiNoticeHook {
             Method target = null;
             for (Method candidate : collection.getDeclaredMethods()) {
                 if (!candidate.getName().equals("dismissNotifications")) continue;
-                if (candidate.getParameterCount() != 1) continue;
+                if (candidate.getParameterCount() < 1) continue;
                 if (!List.class.isAssignableFrom(candidate.getParameterTypes()[0])) continue;
                 target = candidate;
                 break;

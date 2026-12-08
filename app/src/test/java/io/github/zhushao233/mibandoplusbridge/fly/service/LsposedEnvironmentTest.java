@@ -36,16 +36,12 @@ public final class LsposedEnvironmentTest {
         assertTrue(EnvironmentTargets.ALL.contains(EnvironmentTargets.SYSTEM_UI));
     }
 
-    @Test public void aRenamedSystemUiStillResolvesToTheOneTarget() {
-        assertTrue(EnvironmentTargets.isKnown("com.oplus.systemui"));
-        assertEquals(EnvironmentTargets.SYSTEM_UI,
-                EnvironmentTargets.find("com.oplus.systemui"));
-        assertEquals("com.android.systemui",
-                EnvironmentTargets.canonical("com.oplus.systemui"));
+    @Test public void systemUiUsesTheInstalledPackageNameOnly() {
+        assertFalse(EnvironmentTargets.isKnown("com.oplus.systemui"));
         assertEquals("com.android.systemui",
                 EnvironmentTargets.canonical("com.android.systemui"));
         assertEquals("com.mi.health", EnvironmentTargets.canonical("com.mi.health"));
-        assertEquals(2, EnvironmentTargets.namesOf(EnvironmentTargets.SYSTEM_UI).size());
+        assertEquals(1, EnvironmentTargets.namesOf(EnvironmentTargets.SYSTEM_UI).size());
         assertEquals(1, EnvironmentTargets.namesOf(EnvironmentTargets.MI).size());
     }
 

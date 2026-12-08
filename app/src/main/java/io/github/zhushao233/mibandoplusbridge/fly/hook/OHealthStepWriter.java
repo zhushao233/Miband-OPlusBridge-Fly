@@ -124,7 +124,9 @@ final class OHealthStepWriter {
         scheduleAggregateAudits(context, account, queued, device, category, days);
         // Today's history row already carries the live total, and it is the larger of the two. Writing
         // the raw live sample after it would replace that row with a smaller number.
-        if (!publishToday(context, days)) publishSnapshot(context);
+        if (!publishToday(context, days) && publishSnapshot(context)) {
+            OHealthHomeMetricHook.requestReload();
+        }
         String summary = "OHEALTH_STEP_IMPORT days=" + days.size()
                 + " inserted=" + inserted + " skipped=" + skipped + " chart=" + chart;
         HookRuntime.log(summary);
@@ -465,16 +467,16 @@ final class OHealthStepWriter {
      * {@code content://com.heytap.health.sporthealthprovider/self/sport}. The health card reads that
      * cache, not the bridge snapshot. Only {@code step} is sent so calorie and goals already there stay.
      */
-    void publishSnapshot(Context context) {
+    boolean publishSnapshot(Context context) {
         Bundle band = OHealthDeviceHook.registeredSnapshot();
-        if (band == null) return;
+        if (band == null) return false;
         long steps = band.getLong("stepsToday", -1);
-        if (!publishSteps(0, steps)) return;
+        if (!publishSteps(0, steps)) return false;
         if (!sameLocalDay(band.getLong("stepsAtMs", 0), System.currentTimeMillis(),
-                java.time.ZoneId.systemDefault())) return;
+                java.time.ZoneId.systemDefault())) return false;
         ContentValues values = new ContentValues();
         values.put("step", steps);
-        updateSportCache(context, values, steps);
+        return updateSportCache(context, values, steps);
     }
 
     private boolean publishToday(Context context, List<BandHistoryParser.StepDay> days) {
@@ -490,7 +492,7 @@ final class OHealthStepWriter {
         if (today.moveAbout >= 0 && today.moveAbout <= Integer.MAX_VALUE) {
             values.put("activityCount", (int) today.moveAbout);
         }
-        updateSportCache(context, values, today.steps);
+        if (!updateSportCache(context, values, today.steps)) return false;
         OHealthHomeMetricHook.requestReload();
         return true;
     }

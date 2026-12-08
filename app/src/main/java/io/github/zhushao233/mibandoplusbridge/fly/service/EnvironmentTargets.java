@@ -16,9 +16,9 @@ public final class EnvironmentTargets {
     /** SystemUI keeps the live notice in place. Optional: the bridge works without it. */
     public static final Target SYSTEM_UI =
             new Target("com.android.systemui", "系统界面", false);
-    /** ColorOS ships its own package name on some builds; both resolve to the same target. */
+    /** The installed SystemUI package on ColorOS 17; the vendor prefix lives in its classes. */
     private static final List<String> SYSTEM_UI_PACKAGES =
-            List.of("com.android.systemui", "com.oplus.systemui");
+            List.of("com.android.systemui");
 
     /** The onboarding page checks the three hosts required by the bridge; clock stays optional. */
     public static final List<Target> REQUIRED = List.of(MI, HEALTH, DEVICES);
