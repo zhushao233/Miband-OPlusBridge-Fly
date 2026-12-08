@@ -29,6 +29,26 @@ public final class LsposedEnvironmentTest {
         assertFalse(EnvironmentTargets.find("com.coloros.alarmclock").required());
     }
 
+    @Test public void systemUiIsAnOptionalScopeThatNeverBlocksOnboarding() {
+        assertTrue(EnvironmentTargets.isKnown("com.android.systemui"));
+        assertFalse(EnvironmentTargets.find("com.android.systemui").required());
+        assertFalse(EnvironmentTargets.REQUIRED.contains(EnvironmentTargets.SYSTEM_UI));
+        assertTrue(EnvironmentTargets.ALL.contains(EnvironmentTargets.SYSTEM_UI));
+    }
+
+    @Test public void aRenamedSystemUiStillResolvesToTheOneTarget() {
+        assertTrue(EnvironmentTargets.isKnown("com.oplus.systemui"));
+        assertEquals(EnvironmentTargets.SYSTEM_UI,
+                EnvironmentTargets.find("com.oplus.systemui"));
+        assertEquals("com.android.systemui",
+                EnvironmentTargets.canonical("com.oplus.systemui"));
+        assertEquals("com.android.systemui",
+                EnvironmentTargets.canonical("com.android.systemui"));
+        assertEquals("com.mi.health", EnvironmentTargets.canonical("com.mi.health"));
+        assertEquals(2, EnvironmentTargets.namesOf(EnvironmentTargets.SYSTEM_UI).size());
+        assertEquals(1, EnvironmentTargets.namesOf(EnvironmentTargets.MI).size());
+    }
+
     @Test public void summaryDistinguishesEveryLoadState() {
         assertEquals("NOT_INSTALLED", LsposedEnvironment.summaryState(false, List.of()));
         assertEquals(ModuleReceiptStore.NOT_SEEN,

@@ -20,10 +20,32 @@ public final class OHealthLockCardHookTest {
         assertTrue(OHealthLockCardHook.newerHeart("not-json", 10));
     }
 
-    @Test public void stepsKeepWhicheverTotalIsAhead() {
-        assertEquals(43, OHealthLockCardHook.stepToShow(43, 21));
+    /**
+     * The band owns the count. A lower band reading still wins, because the provider's larger number
+     * is the phone's aggregate, not a better band measurement.
+     */
+    @Test public void theBandTotalReplacesTheProviderAggregate() {
+        assertEquals(21, OHealthLockCardHook.stepToShow(43, 21));
         assertEquals(8000, OHealthLockCardHook.stepToShow(43, 8000));
         assertEquals(43, OHealthLockCardHook.stepToShow(43, -1));
+        assertEquals(43, OHealthLockCardHook.stepToShow(43, 0));
+        assertEquals(43, OHealthLockCardHook.stepToShow(43, 200_001L));
+    }
+
+    /**
+     * The home card's Bundle carries the phone's aggregate. Today's band total replaces it, and a
+     * leftover from yesterday leaves the Bundle alone.
+     */
+    @Test public void theHomeBundleCarriesTodaysBandTotal() {
+        java.time.ZoneId zone = java.time.ZoneId.of("Asia/Shanghai");
+        long now = java.time.LocalDate.of(2026, 12, 7).atTime(18, 0).atZone(zone).toInstant().toEpochMilli();
+        long earlierToday = now - 3_600_000L;
+        long yesterday = now - 30 * 3_600_000L;
+        assertEquals(3311, OHealthLockCardHook.sportStep(3437, 3311, earlierToday, now, zone));
+        assertEquals(-1, OHealthLockCardHook.sportStep(3311, 3311, earlierToday, now, zone));
+        assertEquals(-1, OHealthLockCardHook.sportStep(3437, 3311, yesterday, now, zone));
+        assertEquals(-1, OHealthLockCardHook.sportStep(3437, 0, earlierToday, now, zone));
+        assertEquals(-1, OHealthLockCardHook.sportStep(3437, 3311, 0, now, zone));
     }
 
     @Test public void fallbackBandCacheHonorsFiveSecondCooldown() {

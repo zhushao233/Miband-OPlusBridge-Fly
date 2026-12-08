@@ -15,6 +15,7 @@ import io.github.zhushao233.mibandoplusbridge.fly.integration.HealthQueueProvide
 import io.github.zhushao233.mibandoplusbridge.fly.protocol.BandHistoryParser;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.time.DateTimeException;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -121,8 +122,9 @@ final class OHealthStepWriter {
         // Rows left under the queued id stay. A table 1001 delete cannot be scoped to one device:
         // it cleared every minute of the day, this band's new rows and the phone's included.
         scheduleAggregateAudits(context, account, queued, device, category, days);
-        publishToday(context, days);
-        publishSnapshot(context);
+        // Today's history row already carries the live total, and it is the larger of the two. Writing
+        // the raw live sample after it would replace that row with a smaller number.
+        if (!publishToday(context, days)) publishSnapshot(context);
         String summary = "OHEALTH_STEP_IMPORT days=" + days.size()
                 + " inserted=" + inserted + " skipped=" + skipped + " chart=" + chart;
         HookRuntime.log(summary);
@@ -434,9 +436,28 @@ final class OHealthStepWriter {
         return device + ":" + date + ":n" + minute;
     }
 
-    /** True only when the band total should replace the cached home steps. */
+    /**
+     * The band owns the step total, so its reading replaces the cached home value even when the
+     * cached number is higher.
+     *
+     * <p>The cached value is the phone's daily aggregate, which adds the phone's own pedometer
+     * minutes to the band's. Under the old "only when the band is ahead" rule the two sources
+     * drifted apart and stayed apart: the band read 3270, the home card read 3372, and every later
+     * band reading was below the cache so nothing was ever written again. Only a positive reading
+     * is accepted, because zero means the band has not reported yet today.</p>
+     */
     static boolean publishSteps(long shown, long band) {
-        return band > shown && band > 0;
+        return band > 0;
+    }
+
+    /**
+     * Steps counted today only. The snapshot keeps the sample time, so a leftover from yesterday
+     * cannot overwrite a fresh total before the band reports in.
+     */
+    static boolean sameLocalDay(long atMs, long nowMs, java.time.ZoneId zone) {
+        if (atMs <= 0) return false;
+        return java.time.Instant.ofEpochMilli(atMs).atZone(zone).toLocalDate()
+                .equals(java.time.Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate());
     }
 
     /**
@@ -449,17 +470,19 @@ final class OHealthStepWriter {
         if (band == null) return;
         long steps = band.getLong("stepsToday", -1);
         if (!publishSteps(0, steps)) return;
+        if (!sameLocalDay(band.getLong("stepsAtMs", 0), System.currentTimeMillis(),
+                java.time.ZoneId.systemDefault())) return;
         ContentValues values = new ContentValues();
         values.put("step", steps);
         updateSportCache(context, values, steps);
     }
 
-    private void publishToday(Context context, List<BandHistoryParser.StepDay> days) {
+    private boolean publishToday(Context context, List<BandHistoryParser.StepDay> days) {
         BandHistoryParser.StepDay today = null;
         for (BandHistoryParser.StepDay day : days) {
             if (isToday(day)) today = day;
         }
-        if (today == null) return;
+        if (today == null) return false;
         ContentValues values = new ContentValues();
         values.put("step", today.steps);
         if (today.calories >= 0) values.put("calorie", (double) today.calories);
@@ -469,34 +492,83 @@ final class OHealthStepWriter {
         }
         updateSportCache(context, values, today.steps);
         OHealthHomeMetricHook.requestReload();
+        return true;
     }
 
-    private void updateSportCache(Context context, ContentValues values, long steps) {
+    /**
+     * Reads and writes the adapter's cached sport Bundle. The shipped build keeps the readable class
+     * name but renames the methods to {@code u()} and {@code w(Context, ContentValues)}, so both
+     * shapes are tried before giving up.
+     */
+    private boolean updateSportCache(Context context, ContentValues values, long steps) {
         try {
-            Class<?> adapter = Class.forName(
-                    "com.heytap.health.core.provider.adapter.open.SportDataAdapter", false, host.loader);
-            Object result = adapter.getMethod("querySportData", Context.class).invoke(null, context);
+            Object[] pair = sportAdapter();
+            Method query = (Method) pair[0];
+            Method update = (Method) pair[1];
+            Object result = query.getParameterCount() == 0
+                    ? query.invoke(null) : query.invoke(null, context);
             if (!(result instanceof Bundle bundle)) throw new IllegalStateException("STEP_CACHE_BUNDLE");
-            if (!publishSteps(bundle.getLong("step"), steps)) return;
-            adapter.getMethod("updateSportData", Context.class, ContentValues.class)
-                    .invoke(null, context, values);
+            if (!publishSteps(bundle.getLong("step"), steps)) return false;
+            update.invoke(null, context, values);
+            return true;
         } catch (Throwable failure) {
             String unavailable = "OHEALTH_STEP_CACHE_UNAVAILABLE " + failure.getClass().getSimpleName();
             HookRuntime.log(unavailable);
             XposedBridge.log("OplusBandBridge " + unavailable);
+            return false;
         }
     }
 
-    private static boolean isToday(BandHistoryParser.StepDay day) {
-        ZoneId zone = ZoneId.systemDefault();
-        if (day.timezone != null && !day.timezone.isBlank()) {
-            try {
-                zone = ZoneId.of(day.timezone);
-            } catch (DateTimeException ignored) { }
+    /** Query and update methods of the sport adapter, resolved by shape rather than by name. */
+    private Object[] sportAdapter() throws Exception {
+        Class<?> readable;
+        try {
+            readable = Class.forName(
+                    "com.heytap.health.core.provider.adapter.open.SportDataAdapter", false, host.loader);
+        } catch (ClassNotFoundException missing) {
+            readable = Class.forName(
+                    "com.heytap.health.core.provider.adapter.open.y", false, host.loader);
         }
-        LocalDate now = LocalDate.now(zone);
-        int today = now.getYear() * 10_000 + now.getMonthValue() * 100 + now.getDayOfMonth();
-        return today == day.date;
+        Method query = null;
+        Method update = null;
+        for (Method method : readable.getDeclaredMethods()) {
+            if (Modifier.isAbstract(method.getModifiers()) || method.isSynthetic()) continue;
+            if (method.getReturnType() == Bundle.class && query == null) {
+                query = method;
+            } else if (method.getReturnType() == void.class && update == null) {
+                Class<?>[] params = method.getParameterTypes();
+                if (params.length == 2 && params[0] == Context.class
+                        && params[1] == ContentValues.class) update = method;
+            }
+        }
+        if (query == null || update == null) throw new IllegalStateException("STEP_CACHE_SHAPE");
+        return new Object[] {query, update};
+    }
+
+    private static boolean isToday(BandHistoryParser.StepDay day) {
+        return hasTodaysRow(List.of(day), System.currentTimeMillis());
+    }
+
+    /**
+     * True when the import already carries a row for the current local day. That row is the larger
+     * of the history value and the live sample, so the live sample must not be published again.
+     */
+    static boolean hasTodaysRow(List<BandHistoryParser.StepDay> days, long nowMs) {
+        if (days == null) return false;
+        for (BandHistoryParser.StepDay day : days) {
+            if (day == null) continue;
+            ZoneId zone = ZoneId.systemDefault();
+            if (day.timezone != null && !day.timezone.isBlank()) {
+                try {
+                    zone = ZoneId.of(day.timezone);
+                } catch (DateTimeException ignored) { }
+            }
+            LocalDate now = LocalDate.ofInstant(java.time.Instant.ofEpochMilli(nowMs), zone);
+            if (now.getYear() * 10_000 + now.getMonthValue() * 100 + now.getDayOfMonth() == day.date) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** One local day of minute bars. A minute with steps is one workout minute on the chart. */

@@ -372,6 +372,7 @@ public final class PhoneCallMonitor implements AutoCloseable {
         closed = true;
         settings.unregisterOnSharedPreferenceChangeListener(preferenceListener);
         appOps.stopWatchingMode(permissionListener);
+        WatchCallHeadset.release(context);
         coordinator.execute(() -> {
             disconnectGate();
             gate.setEnabled(false);

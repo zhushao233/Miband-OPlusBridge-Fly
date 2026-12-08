@@ -15,11 +15,21 @@ public final class BandLiveServiceSleepPolicyTest {
         for (int hour = 8; hour < 22; hour++) assertFalse(BandLiveService.isNightWindow(hour));
     }
 
-    @Test public void historyPollIsTwoHoursAtNightAndThirtyMinutesByDay() {
-        assertEquals(120, BandLiveService.historyPeriodMinutes(23));
-        assertEquals(120, BandLiveService.historyPeriodMinutes(3));
-        assertEquals(30, BandLiveService.historyPeriodMinutes(8));
-        assertEquals(30, BandLiveService.historyPeriodMinutes(15));
+    /**
+     * The cadence is read from the clock inside the saved window, not from the history gate: the
+     * 08:00-14:00 safety tail is daytime, and an awake band at 23:00 stays on the night cadence.
+     */
+    @Test public void historyPollIsOneHourAtNightAndFifteenMinutesByDay() {
+        var preset = SleepProtectionSchedule.defaultWindow();
+        assertEquals(60, BandLiveService.refreshPeriodMinutes(preset, 23 * 60));
+        assertEquals(60, BandLiveService.refreshPeriodMinutes(preset, 3 * 60));
+        assertEquals(15, BandLiveService.refreshPeriodMinutes(preset, 8 * 60));
+        assertEquals(15, BandLiveService.refreshPeriodMinutes(preset, 13 * 60));
+        assertEquals(15, BandLiveService.refreshPeriodMinutes(preset, 15 * 60));
+
+        var late = new SleepProtectionSchedule.Window(1 * 60, 9 * 60);
+        assertEquals(60, BandLiveService.refreshPeriodMinutes(late, 6 * 60));
+        assertEquals(15, BandLiveService.refreshPeriodMinutes(late, 12 * 60));
     }
 
     @Test public void historyGateDecisionTable() {
@@ -200,10 +210,13 @@ public final class BandLiveServiceSleepPolicyTest {
     }
 
     @Test public void stepRefreshMustBeatTheStaleThreshold() {
+        // The hourly night refresh has to land before a sample goes stale, or a quiet band would
+        // be judged from an expired reading. It is the tightest of the three intervals.
         assertTrue(BandLiveService.nightStatsRefreshMinutes()
                 < BandLiveService.quietSampleMaxAgeMinutes());
-        assertTrue(BandLiveService.quietSampleMaxAgeMinutes()
-                < BandLiveService.nightPollMinutes());
+        assertTrue(BandLiveService.nightPollMinutes()
+                < BandLiveService.quietSampleMaxAgeMinutes());
+        assertTrue(BandLiveService.nightStatsRefreshMinutes() <= BandLiveService.nightPollMinutes());
     }
 
     @Test public void activeSessionIsNeverTreatedAsSupervisorStall() {

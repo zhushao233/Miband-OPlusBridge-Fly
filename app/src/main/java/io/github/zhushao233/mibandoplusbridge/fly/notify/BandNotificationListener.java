@@ -22,6 +22,7 @@ import android.service.notification.StatusBarNotification;
 import android.telecom.TelecomManager;
 import io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog;
 import io.github.zhushao233.mibandoplusbridge.fly.service.BandLiveService;
+import io.github.zhushao233.mibandoplusbridge.fly.service.HostKeepAlive;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Set;
@@ -42,6 +43,9 @@ public final class BandNotificationListener extends NotificationListenerService 
     private Set<String> appliedPackages = Set.of();
     private final NotifyHold hold = new NotifyHold();
     private String lastWake = "";
+    /** The root channel spawns {@code su}; keep it to one attempt per gap, not one per notification. */
+    private static final long FORCE_GAP_MS = 30_000L;
+    private volatile long lastForceAt;
     private String lastSkip = "";
     private final SharedPreferences.OnSharedPreferenceChangeListener settingsChanged = (prefs, key) -> {
         if (key == null || "observedPackages".equals(key) || key.startsWith("policy") || key.startsWith("health")) return;
@@ -117,13 +121,15 @@ public final class BandNotificationListener extends NotificationListenerService 
         listenerConnected = false;
         relay.disconnected();
         BandLiveService.cancelNotifications(this);
-        if (!BandLiveService.isRunning()) return;
+        // The listener usually dies with the service. Skipping the rebind here meant nothing ever
+        // asked for either one back.
         main.postDelayed(() -> {
-            if (listenerConnected || !BandLiveService.isRunning() || !accessGranted(this)) return;
+            if (listenerConnected || !accessGranted(this)) return;
             try {
                 requestRebind(new ComponentName(this, BandNotificationListener.class));
                 SessionLog.line(this, "NOTIFY_LISTENER rebind");
             } catch (RuntimeException ignored) { }
+            if (!BandLiveService.isRunning()) forceStart();
         }, 1_000);
     }
 
@@ -143,7 +149,23 @@ public final class BandNotificationListener extends NotificationListenerService 
             if (name.equals(lastWake)) return;
             lastWake = name;
             SessionLog.line(this, "NOTIFY_WAKE " + name);
+            forceStart();
+            return;
         }
+        // A background start can be accepted and then refused quietly, so the exception is not the
+        // only failure. Check again shortly and fall back to the root channel once.
+        main.postDelayed(() -> {
+            if (BandLiveService.notificationSessionReady(this)) return;
+            forceStart();
+        }, 3_000);
+    }
+
+    /** The root channel starts the service as uid 0, which the background-start policy does not gate. */
+    private void forceStart() {
+        if (lastForceAt != 0 && System.currentTimeMillis() - lastForceAt < FORCE_GAP_MS) return;
+        lastForceAt = System.currentTimeMillis();
+        SessionLog.line(this, "NOTIFY_WAKE root");
+        HostKeepAlive.startBridgeAsync(this);
     }
 
     private void resetSession() {
