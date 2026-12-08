@@ -24,20 +24,36 @@ public final class WatchCallHeadset {
     private static BluetoothHeadset headset;
     private static WatchCallRoute.Link wanted = WatchCallRoute.Link.NONE;
     private static boolean receiverRegistered;
+    /** A profile-proxy request was accepted; its callback may still be outstanding. */
     private static boolean proxyRequested;
+    /** The last (link, profile state, audio state) actually acted on. Stops the broadcast loop. */
+    private static String lastFingerprint;
 
     private static final BluetoothProfile.ServiceListener listener = new BluetoothProfile.ServiceListener() {
         @Override public void onServiceConnected(int profile, BluetoothProfile proxy) {
             if (profile != BluetoothProfile.HEADSET) return;
             synchronized (LOCK) {
                 headset = (BluetoothHeadset) proxy;
+                lastFingerprint = null;
+                if (wanted == WatchCallRoute.Link.NONE) {
+                    // The request was withdrawn while the proxy was being fetched, so drop it again
+                    // instead of running a release pass nobody asked for.
+                    dropProxyLocked();
+                    return;
+                }
                 applyNow();
             }
         }
 
         @Override public void onServiceDisconnected(int profile) {
             if (profile != BluetoothProfile.HEADSET) return;
-            synchronized (LOCK) { headset = null; }
+            synchronized (LOCK) {
+                // The proxy is gone, so the handle cannot be closed. Allow a later request to rebuild it.
+                headset = null;
+                proxyRequested = false;
+                lastFingerprint = null;
+                unregisterReceiverLocked();
+            }
         }
     };
 
@@ -56,35 +72,108 @@ public final class WatchCallHeadset {
             app = application == null ? context : application;
             wanted = link;
             SessionLog.line(app, "CALL_HFP " + link);
+            if (link == WatchCallRoute.Link.NONE) {
+                // Releasing needs no permission: unregistering and closing the proxy must still
+                // happen after the permission was revoked, or the guard would outlive it.
+                releaseLocked();
+                return;
+            }
             if (app.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
                     != PackageManager.PERMISSION_GRANTED) {
                 SessionLog.line(app, "CALL_HFP denied");
                 return;
             }
-            if (headset == null) {
-                ensureProxy();
-                return;
-            }
+            ensureProxy();
+            if (headset == null) return;
+            // An explicit request always gets one attempt; only repeated broadcasts are deduplicated,
+            // otherwise a retry for a later call would be skipped when the state looks unchanged.
+            lastFingerprint = null;
             applyNow();
         }
     }
 
+    /**
+     * Hands the HFP device back and drops the proxy. Called when the live session ends, so a guard
+     * left over from an older call cannot keep clearing the phone's active device. Idempotent.
+     */
+    public static void release(Context context) {
+        synchronized (LOCK) {
+            Context application = context == null ? null : context.getApplicationContext();
+            if (application != null) app = application;
+            if (app == null) return;
+            if (wanted == WatchCallRoute.Link.NONE && !proxyRequested
+                    && !receiverRegistered && headset == null) {
+                return;
+            }
+            wanted = WatchCallRoute.Link.NONE;
+            SessionLog.line(app, "CALL_HFP release");
+            releaseLocked();
+        }
+    }
+
+    private static void releaseLocked() {
+        if (headset != null) {
+            // The release pass must always act, even when wanted already read NONE.
+            lastFingerprint = null;
+            applyNow();
+        }
+        dropProxyLocked();
+    }
+
     private static void ensureProxy() {
-        if (proxyRequested) return;
-        BluetoothManager manager = app.getSystemService(BluetoothManager.class);
-        adapter = manager == null ? null : manager.getAdapter();
+        if (app == null) return;
+        if (adapter == null) {
+            BluetoothManager manager = app.getSystemService(BluetoothManager.class);
+            adapter = manager == null ? null : manager.getAdapter();
+        }
         if (adapter == null || !adapter.isEnabled()) {
             SessionLog.line(app, "CALL_HFP unavailable");
             return;
         }
-        if (!receiverRegistered) {
+        registerReceiverLocked();
+        if (headset != null || proxyRequested) return;
+        proxyRequested = adapter.getProfileProxy(app, listener, BluetoothProfile.HEADSET);
+        if (!proxyRequested) {
+            SessionLog.line(app, "CALL_HFP unavailable");
+            unregisterReceiverLocked();
+        }
+    }
+
+    private static void registerReceiverLocked() {
+        if (receiverRegistered || app == null) return;
+        try {
             IntentFilter filter = new IntentFilter(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED);
             filter.addAction(BluetoothHeadset.ACTION_AUDIO_STATE_CHANGED);
             app.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
             receiverRegistered = true;
+        } catch (RuntimeException rejected) {
+            receiverRegistered = false;
         }
-        proxyRequested = adapter.getProfileProxy(app, listener, BluetoothProfile.HEADSET);
-        if (!proxyRequested) SessionLog.line(app, "CALL_HFP unavailable");
+    }
+
+    private static void unregisterReceiverLocked() {
+        if (!receiverRegistered) return;
+        receiverRegistered = false;
+        if (app == null) return;
+        try {
+            app.unregisterReceiver(receiver);
+        } catch (RuntimeException ignored) { /* Package teardown may have dropped it already. */ }
+    }
+
+    private static void dropProxyLocked() {
+        unregisterReceiverLocked();
+        BluetoothHeadset proxied = headset;
+        headset = null;
+        lastFingerprint = null;
+        // A request may have been withdrawn before its callback arrived. In that case proxied is
+        // null and proxyRequested stays true until onServiceConnected hands us a handle to close.
+        if (proxied == null) return;
+        proxyRequested = false;
+        BluetoothAdapter current = adapter;
+        if (current == null) return;
+        try {
+            current.closeProfileProxy(BluetoothProfile.HEADSET, proxied);
+        } catch (RuntimeException ignored) { /* The bluetooth stack may already be gone. */ }
     }
 
     private static void applyNow() {
@@ -107,12 +196,17 @@ public final class WatchCallHeadset {
             return;
         }
         try {
-            invoke("setActiveDevice", new Class<?>[] {BluetoothDevice.class},
-                    wanted == WatchCallRoute.Link.NONE ? new Object[] {null} : new Object[] {device});
             int state = headset.getConnectionState(device);
+            boolean audio = headset.isAudioConnected(device);
+            // Profile and audio broadcasts repeat the same state. Acting again would loop
+            // back through connect() forever, so one pass per distinct state is enough.
+            String fingerprint = wanted + "/" + state + "/" + audio;
+            if (fingerprint.equals(lastFingerprint)) return;
+            lastFingerprint = fingerprint;
             if (wanted == WatchCallRoute.Link.NONE) {
-                if (headset.isAudioConnected(device)) invoke("disconnectAudio", new Class<?>[] {}, new Object[] {});
-                SessionLog.line(app, "CALL_HFP audio=release state=" + state);
+                String ownership = returnActiveDevice(mac);
+                if (audio) invoke("disconnectAudio", new Class<?>[] {}, new Object[] {});
+                SessionLog.line(app, "CALL_HFP audio=release state=" + state + " device=" + ownership);
                 return;
             }
             if (state != BluetoothProfile.STATE_CONNECTED) {
@@ -121,17 +215,32 @@ public final class WatchCallHeadset {
                 SessionLog.line(app, "CALL_HFP profile=" + started + " state=" + state);
                 return;
             }
-            if (wanted == WatchCallRoute.Link.HANDSET && !headset.isAudioConnected(device)) {
-                boolean audio = Boolean.TRUE.equals(invoke("connectAudio", new Class<?>[] {}, new Object[] {}));
-                SessionLog.line(app, "CALL_HFP audio=" + audio);
+            invoke("setActiveDevice", new Class<?>[] {BluetoothDevice.class}, new Object[] {device});
+            if (wanted == WatchCallRoute.Link.HANDSET && !audio) {
+                boolean moved = Boolean.TRUE.equals(invoke("connectAudio", new Class<?>[] {}, new Object[] {}));
+                SessionLog.line(app, "CALL_HFP audio=" + moved);
                 return;
             }
-            SessionLog.line(app, "CALL_HFP profile=up audio=" + headset.isAudioConnected(device));
+            SessionLog.line(app, "CALL_HFP profile=up audio=" + audio);
         } catch (SecurityException denied) {
             SessionLog.line(app, "CALL_HFP denied");
         } catch (RuntimeException failure) {
             SessionLog.line(app, "CALL_HFP failed " + failure.getClass().getSimpleName());
         }
+    }
+
+    /**
+     * Clears the active device only while it still points at this band. The check is on the
+     * bluetooth stack rather than process state, so a restarted process still hands the device back.
+     */
+    private static String returnActiveDevice(String mac) {
+        Object current = invoke("getActiveDevice", new Class<?>[] {}, new Object[] {});
+        if (current instanceof BluetoothDevice active) {
+            String address = active.getAddress();
+            if (address != null && !address.equalsIgnoreCase(mac)) return "other";
+        }
+        invoke("setActiveDevice", new Class<?>[] {BluetoothDevice.class}, new Object[] {null});
+        return "returned";
     }
 
     /** These gateway methods are hidden. The phone asks the watch to accept HFP, then moves SCO. */

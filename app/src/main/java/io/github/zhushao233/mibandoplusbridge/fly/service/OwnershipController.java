@@ -129,6 +129,9 @@ public final class OwnershipController {
                 .remove("officialRestored").remove("dozeAdded").commit()) {
             throw new Failure("OWNERSHIP_STORAGE_FAILED");
         }
+        // The guard starts this app again whenever the process is gone. Once the band is back with
+        // the official app that would be a fight the user did not ask for.
+        RootFreezeGuard.stop(context);
         } finally {
             GATE.writeLock().unlock();
         }

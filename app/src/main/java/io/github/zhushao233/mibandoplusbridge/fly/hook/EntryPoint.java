@@ -155,6 +155,23 @@ public final class EntryPoint extends XposedModule {
             });
             return;
         }
+        if (EnvironmentTargets.isSystemUi(load.packageName)) {
+            probe("SYSTEMUI_PACKAGE_LOADED pkg=" + load.packageName + " process=" + process);
+            // The predicate sits on a framework class, so the hook needs no Application context and
+            // can go in before the process finishes starting. A missing anchor only costs the swipe
+            // protection; the bridge itself keeps working.
+            try {
+                SystemUiNoticeHook.install(load.loader);
+            } catch (Throwable failure) {
+                probe("NOTICE_KEEP_UNAVAILABLE " + failure.getClass().getSimpleName());
+            }
+            whenAttached(load, app -> {
+                reportLoaded(load, app);
+                ModuleStatusReporter.initialized(app, load.packageName,
+                        processOf(load.packageName));
+            });
+            return;
+        }
         if (HEALTH_PACKAGE.equals(load.packageName)) {
             probe("OHEALTH_PACKAGE_LOADED process=" + process);
             OHealthLoginDebug.install(load.loader);

@@ -50,11 +50,27 @@ public final class OHealthStepWriterTest {
         assertEquals(0, OHealthStepWriter.groupSportType(3));
     }
 
-    @Test public void publishStepsOnlyWhenTheBandIsAhead() {
+    /**
+     * The band owns the day's total, so a lower reading still replaces the cached number. Zero and
+     * negative readings are not measurements and must not blank the home card.
+     */
+    @Test public void theBandTotalReplacesTheCachedAggregate() {
         assertTrue(OHealthStepWriter.publishSteps(0, 100));
-        assertFalse(OHealthStepWriter.publishSteps(200, 100));
+        assertTrue(OHealthStepWriter.publishSteps(200, 100));
+        assertTrue(OHealthStepWriter.publishSteps(100, 100));
         assertFalse(OHealthStepWriter.publishSteps(0, 0));
-        assertFalse(OHealthStepWriter.publishSteps(100, 100));
+        assertFalse(OHealthStepWriter.publishSteps(200, -1));
+    }
+
+    /** Yesterday's leftover must not replace a fresh total before the band reports in. */
+    @Test public void onlyTodaysBandSampleIsPublished() {
+        long now = LocalDate.of(2026, 12, 7).atTime(10, 0).atZone(ZONE).toInstant().toEpochMilli();
+        long yesterday = LocalDate.of(2026, 12, 6).atTime(23, 0).atZone(ZONE).toInstant().toEpochMilli();
+        long earlierToday = LocalDate.of(2026, 12, 7).atTime(7, 30).atZone(ZONE).toInstant().toEpochMilli();
+        assertTrue(OHealthStepWriter.sameLocalDay(earlierToday, now, ZONE));
+        assertFalse(OHealthStepWriter.sameLocalDay(yesterday, now, ZONE));
+        assertFalse(OHealthStepWriter.sameLocalDay(0, now, ZONE));
+        assertFalse(OHealthStepWriter.sameLocalDay(-1, now, ZONE));
     }
 
     @Test public void ambiguousTimezoneDateLeavesOtherHistoricalDatesEligible() {
@@ -83,6 +99,24 @@ public final class OHealthStepWriterTest {
             assertTrue(request.startMs() <= today - 86_400_000L);
             assertTrue(request.startMs() >= today - 32 * 86_400_000L);
         }
+    }
+
+    /**
+     * Today's history row already holds the larger of the history sum and the live sample, so it is
+     * the only write for that day. Writing the live sample afterwards would shrink it.
+     */
+    @Test public void todaysRowSkipsTheLiveSampleRewrite() {
+        long day = LocalDate.of(2026, 12, 7).atStartOfDay(ZONE).toInstant().toEpochMilli();
+        long now = day + 10 * 3_600_000L;
+        var today = io.github.zhushao233.mibandoplusbridge.fly.protocol.BandHistoryParser.stepDays(List.of(
+                minute(day, 1, 400, 10, 300),
+                minute(day, 2, 300, 8, 200)));
+        assertTrue(OHealthStepWriter.hasTodaysRow(today, now));
+        var yesterday = io.github.zhushao233.mibandoplusbridge.fly.protocol.BandHistoryParser.stepDays(List.of(
+                minute(day - 86_400_000L, 1, 400, 10, 300)));
+        assertFalse(OHealthStepWriter.hasTodaysRow(yesterday, now));
+        assertFalse(OHealthStepWriter.hasTodaysRow(List.of(), now));
+        assertFalse(OHealthStepWriter.hasTodaysRow(null, now));
     }
 
     private static HealthRecord minute(long dayStart, int index, int steps, Integer calories, Integer distance) {

@@ -160,7 +160,8 @@ public final class LsposedEnvironment {
         Map<String, List<ModuleReceiptStore.Receipt>> grouped = new LinkedHashMap<>();
         for (ModuleReceiptStore.Receipt receipt : ModuleReceiptStore.read(app)) {
             if (!EnvironmentTargets.isKnown(receipt.packageName())) continue;
-            grouped.computeIfAbsent(receipt.packageName(), ignored -> new ArrayList<>())
+            grouped.computeIfAbsent(EnvironmentTargets.canonical(receipt.packageName()),
+                            ignored -> new ArrayList<>())
                     .add(receipt);
         }
 
@@ -185,7 +186,8 @@ public final class LsposedEnvironment {
                             process.processName.equals(target.packageName()) ? 0 : 1)
                     .thenComparing(process -> process.processName));
             targets.add(new TargetStatus(target.packageName(), target.label(),
-                    installed(app, target.packageName()), target.required(), processes));
+                    installedAny(app, EnvironmentTargets.namesOf(target)), target.required(),
+                    processes));
         }
 
         Boolean managerEnabled = queryManagerModuleEnabled(app, app.getPackageName());
@@ -381,6 +383,14 @@ public final class LsposedEnvironment {
         } catch (RuntimeException unknown) {
             return false;
         }
+    }
+
+    /** One target can be installed under more than one package name on vendor builds. */
+    private static boolean installedAny(Context context, List<String> packageNames) {
+        for (String packageName : packageNames) {
+            if (installed(context, packageName)) return true;
+        }
+        return false;
     }
 
 }

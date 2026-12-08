@@ -48,6 +48,15 @@ public final class BandStateRepository {
         }
     }
 
+    /** Product name stored at registration, e.g. 「小米手环9 NFC」. Empty while locked or unregistered. */
+    public String name() {
+        synchronized (STATE_LOCK) {
+            if (!isUnlocked()) return "";
+            String stored = state().getString("name", "");
+            return stored == null ? "" : stored;
+        }
+    }
+
     /** Latest total from 8/47 or a stored daily report, or -1 when no step value has arrived. */
     public long stepsToday() {
         synchronized (STATE_LOCK) {
@@ -122,6 +131,8 @@ public final class BandStateRepository {
                     .putLong("revision", state.getLong("revision", 0) + 1).commit()) {
                 throw new IllegalStateException("BAND_STATE_STORAGE_FAILED");
             }
+            // An unpaired band must not be started again by the root guard.
+            io.github.zhushao233.mibandoplusbridge.fly.service.RootFreezeGuard.stop(context);
             context.getContentResolver().notifyChange(DeviceCardProvider.URI, null);
         }
     }

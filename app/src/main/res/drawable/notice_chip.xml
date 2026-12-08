@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Fully rounded capsule behind the countdown. The tint follows M3E's secondary container pair
+  (light fill, dark label) rather than the accent, so it reads as a chip and not a button.
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/secondary_container" />
+    <corners android:radius="100dp" />
+</shape>

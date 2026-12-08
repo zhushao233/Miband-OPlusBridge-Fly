@@ -191,6 +191,61 @@ public final class BandLiveServiceStandbyTest {
         assertEquals("正在连接手环", state.invalidateTitleForTaskRemoved("正在连接手环"));
     }
 
+    /**
+     * The battery line changes while the title stays the same. Deduping on the title alone would
+     * freeze the notice at the level seen on connect, which is the bug this covers.
+     */
+    @Test public void noticeStateRepostsWhenOnlyTheBatteryLineChanges() {
+        var state = new BandLiveService.NoticeState();
+        List<String> posted = new ArrayList<>();
+        String title = state.connectedTitle("小米手环9 NFC");
+        assertEquals("小米手环9 NFC", title);
+
+        java.util.function.BiConsumer<Boolean, String> record =
+                (offered, line) -> posted.add(title + "|" + line);
+        state.update(title, "电量 80%", () -> { }, record);
+        state.update(title, "电量 80%", () -> { }, record);
+        assertEquals("An unchanged line must not re-post", 1, posted.size());
+
+        state.update(title, "电量 79%", () -> { }, record);
+        assertEquals(List.of("小米手环9 NFC|电量 80%", "小米手环9 NFC|电量 79%"), posted);
+    }
+
+    @Test public void connectedTitleFallsBackWhileTheNameIsNotStored() {
+        var state = new BandLiveService.NoticeState();
+        assertEquals("手环已连接", state.connectedTitle(""));
+        assertEquals("手环已连接", state.connectedTitle(null));
+        assertEquals("小米手环9", state.connectedTitle("  小米手环9  "));
+    }
+
+    /** Steps lead, the level follows, and both share one line. */
+    @Test public void statusLinePutsStepsBeforeTheLevel() {
+        assertEquals("步数 12345 · 电量 80%", BandLiveService.statusLine(12345L, 80));
+        assertEquals("Steps come first when the level matches", "步数 0 · 电量 100%",
+                BandLiveService.statusLine(0L, 100));
+    }
+
+    @Test public void statusLineDropsTheHalfThatHasNoSample() {
+        assertEquals("电量 80%", BandLiveService.statusLine(-1L, 80));
+        assertEquals("步数 12345", BandLiveService.statusLine(12345L, -1));
+        assertEquals("", BandLiveService.statusLine(-1L, -1));
+        // 101 is the band's "unknown" level and must not be printed.
+        assertEquals("步数 12345", BandLiveService.statusLine(12345L, 101));
+    }
+
+    /** A total left over from yesterday must not be labelled as today's step count. */
+    @Test public void todayStepsIgnoresASampleFromAnotherDay() {
+        ZoneId zone = ZoneId.systemDefault();
+        long now = java.time.LocalDateTime.of(2026, 10, 1, 12, 0).atZone(zone).toInstant().toEpochMilli();
+        long earlierToday = java.time.LocalDateTime.of(2026, 10, 1, 4, 30).atZone(zone).toInstant().toEpochMilli();
+        long yesterday = java.time.LocalDateTime.of(2026, 9, 30, 20, 0).atZone(zone).toInstant().toEpochMilli();
+
+        assertEquals(4321L, BandLiveService.todaySteps(4321L, earlierToday, now));
+        assertEquals(-1L, BandLiveService.todaySteps(4321L, yesterday, now));
+        assertEquals(-1L, BandLiveService.todaySteps(-1L, earlierToday, now));
+        assertEquals(-1L, BandLiveService.todaySteps(4321L, 0L, now));
+    }
+
     private static final class FakeScheduler extends AbstractExecutorService implements ScheduledExecutorService {
         final List<FakeScheduledFuture> tasks = new ArrayList<>();
         int scheduledCount;
@@ -234,6 +289,117 @@ public final class BandLiveServiceStandbyTest {
         @Override public boolean isTerminated() { return false; }
         @Override public boolean awaitTermination(long timeout, TimeUnit unit) { return true; }
         @Override public void execute(Runnable command) { command.run(); }
+    }
+
+    /**
+     * The home sync used to finish on the history files alone, so the total stayed at the sample
+     * the band sent when the session opened. A sync now also asks for one fresh real-time sample,
+     * and that request is only safe while the session queue is open.
+     */
+    @Test public void aFreshStepSampleIsAskedForOnlyOnAnOpenSession() {
+        assertTrue(BandLiveService.mayRefreshSteps(true, false));
+        assertFalse(BandLiveService.mayRefreshSteps(true, true));
+        assertFalse("the first connect asks for the stream itself", BandLiveService.mayRefreshSteps(false, false));
+        assertFalse(BandLiveService.mayRefreshSteps(false, true));
+    }
+
+    /** 15 minutes daytime, 60 minutes at night, decided by the clock inside the saved window. */
+    @Test public void theRefreshCadenceIsFifteenMinutesByDayAndOneHourAtNight() {
+        var preset = new io.github.zhushao233.mibandoplusbridge.fly.notify.SleepProtectionSchedule
+                .Window(22 * 60, 8 * 60);
+        assertEquals(15, BandLiveService.refreshPeriodMinutes(preset, 9 * 60));
+        assertEquals(15, BandLiveService.refreshPeriodMinutes(preset, 18 * 60));
+        assertEquals(60, BandLiveService.refreshPeriodMinutes(preset, 23 * 60));
+        assertEquals(60, BandLiveService.refreshPeriodMinutes(preset, 3 * 60));
+    }
+
+    /** The capsule counts seconds, so a partial second rounds up and a due round reads as zero. */
+    @Test public void theCountdownRoundsUpAndReportsNothingWhenUnset() {
+        long minute = TimeUnit.MINUTES.toNanos(1);
+        long second = TimeUnit.SECONDS.toNanos(1);
+        assertEquals(-1, BandLiveService.refreshCountdownSeconds(0, 0));
+        assertEquals(900, BandLiveService.refreshCountdownSeconds(15 * minute, 0));
+        assertEquals("a partial second still reads as one", 1,
+                BandLiveService.refreshCountdownSeconds(second, second - 1));
+        assertEquals("a due round reads as zero rather than blank", 0,
+                BandLiveService.refreshCountdownSeconds(minute, minute + 1));
+    }
+
+    /** 「12:05」 is total minutes and seconds; a round never needs an hours field. */
+    @Test public void theCountdownLabelIsMinutesAndSeconds() {
+        assertEquals("12:05", BandLiveService.formatCountdown(725));
+        assertEquals("0:00", BandLiveService.formatCountdown(0));
+        assertEquals("0:09", BandLiveService.formatCountdown(9));
+        assertEquals("15:00", BandLiveService.formatCountdown(900));
+        assertEquals("59:59", BandLiveService.formatCountdown(3599));
+        assertEquals("60:00", BandLiveService.formatCountdown(3600));
+        assertEquals("62:05", BandLiveService.formatCountdown(3725));
+        assertEquals("nothing scheduled, nothing to draw", "", BandLiveService.formatCountdown(-1));
+    }
+
+    /**
+     * The cadence comes from the clock inside the saved sleep window only. 09:00 and 13:00 are
+     * daytime even though the morning safety tail still holds history, and 23:00 is night even
+     * when the band reports itself awake.
+     */
+    @Test public void theCadenceFollowsTheClockInsideTheSleepWindow() {
+        var preset = new io.github.zhushao233.mibandoplusbridge.fly.notify.SleepProtectionSchedule
+                .Window(22 * 60, 8 * 60);
+        assertEquals(60, BandLiveService.refreshPeriodMinutes(preset, 23 * 60));
+        assertEquals(60, BandLiveService.refreshPeriodMinutes(preset, 3 * 60));
+        assertEquals(15, BandLiveService.refreshPeriodMinutes(preset, 8 * 60));
+        assertEquals("the 08:00-14:00 safety tail is daytime", 15,
+                BandLiveService.refreshPeriodMinutes(preset, 9 * 60));
+        assertEquals(15, BandLiveService.refreshPeriodMinutes(preset, 13 * 60));
+        assertEquals(15, BandLiveService.refreshPeriodMinutes(preset, 21 * 60 + 59));
+
+        var late = new io.github.zhushao233.mibandoplusbridge.fly.notify.SleepProtectionSchedule
+                .Window(1 * 60, 9 * 60);
+        assertEquals(15, BandLiveService.refreshPeriodMinutes(late, 0));
+        assertEquals(60, BandLiveService.refreshPeriodMinutes(late, 2 * 60));
+    }
+
+    /**
+     * A round is one whole period from the moment it is scheduled, so the chip always starts at
+     * 15:00 or 60:00 and counts down. Nothing shortens it into a ragged number.
+     */
+    @Test public void aRoundIsAlwaysOneWholePeriod() {
+        var preset = new io.github.zhushao233.mibandoplusbridge.fly.notify.SleepProtectionSchedule
+                .Window(22 * 60, 8 * 60);
+        long at0750 = localMillis(2026, 11, 15, 7, 50, 0);
+        assertEquals("still night at 07:50, so a full hour", 60 * 60_000L,
+                BandLiveService.nextRefreshDueMs(at0750, preset) - at0750);
+
+        long atMidday = localMillis(2026, 11, 15, 12, 0, 0);
+        assertEquals("a daytime round is a full fifteen minutes", 15 * 60_000L,
+                BandLiveService.nextRefreshDueMs(atMidday, preset) - atMidday);
+
+        long at2350 = localMillis(2026, 11, 15, 23, 50, 0);
+        assertEquals("a night round stays a full hour", 60 * 60_000L,
+                BandLiveService.nextRefreshDueMs(at2350, preset) - at2350);
+
+        long at2150 = localMillis(2026, 11, 15, 21, 50, 0);
+        assertEquals("still daytime at 21:50, so a full fifteen", 15 * 60_000L,
+                BandLiveService.nextRefreshDueMs(at2150, preset) - at2150);
+    }
+
+    /** A restart continues the wait the notice was counting instead of starting it over. */
+    @Test public void aRestartKeepsTheCountdownItHad() {
+        long now = 1_000_000L;
+        long period = TimeUnit.MINUTES.toMillis(15);
+        assertEquals("still ahead and inside one period, so it is kept", now + 7 * 60_000L,
+                BandLiveService.resumedDueMs(now + 7 * 60_000L, now, now + period, period));
+        assertEquals("already due, so a fresh one is taken", now + period,
+                BandLiveService.resumedDueMs(now - 1L, now, now + period, period));
+        assertEquals("further away than a period is stale", now + period,
+                BandLiveService.resumedDueMs(now + period + 1L, now, now + period, period));
+        assertEquals("nothing saved means a fresh round", now + period,
+                BandLiveService.resumedDueMs(0L, now, now + period, period));
+    }
+
+    private static long localMillis(int year, int month, int day, int hour, int minute, int second) {
+        return java.time.LocalDateTime.of(year, month, day, hour, minute, second)
+                .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
     }
 
     private static final class FakeScheduledFuture implements ScheduledFuture<Object> {

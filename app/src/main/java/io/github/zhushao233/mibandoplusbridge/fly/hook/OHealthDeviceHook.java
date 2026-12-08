@@ -39,6 +39,17 @@ public final class OHealthDeviceHook {
     private static volatile String remembered;
     private static int snapshotAttempts;
     private static boolean snapshotTraced;
+    /** Fast retries cover the provider call that races this host's start. The slow poll never stops: a
+     *  killed bridge comes back only if something keeps reaching its provider. */
+    private static final int RETRY_FAST_ATTEMPTS = 15;
+    private static final long RETRY_FAST_MS = 2_000L;
+    private static final long RETRY_SLOW_MS = 60_000L;
+    /** How long a silent provider may last before the card is allowed to say 「已断开」. */
+    private static final long SILENT_OFFLINE_GRACE_MS = 25_000L;
+    /** Last snapshot the bridge served, kept in this host's own data directory. */
+    private static final String CACHE_PREFS = "oplusband-bridge-cache";
+    /** When the provider first went silent with no answer at all; -1 means it is answering. */
+    private static volatile long silentSinceMs = -1L;
 
     private static Handler worker;
     private static Handler main;
@@ -692,19 +703,48 @@ public final class OHealthDeviceHook {
         worker = new Handler(thread.getLooper());
         Runnable[] refresh = new Runnable[1];
         refresh[0] = () -> {
+            providerAnswered = false;
             Bundle result = fromProvider();
             if (result != null) {
+                cacheSnapshot(result);
                 liveSnapshotMissAtMs = result.getBoolean("registered", false)
                         ? -1L : android.os.SystemClock.elapsedRealtime();
             }
+            // Read the offline copy here, on this worker, so the host main thread never opens a file.
+            // Only a silent provider counts as "bridge gone"; an answer of "not registered" must not
+            // be overridden, or an unpaired band would come back from the cache.
+            Bundle cached = result == null && !providerAnswered ? cachedSnapshot() : null;
+            // A miss is usually the brief window in which the bridge process is being restarted,
+            // not a real disconnect. Reporting it as offline at once is what made the card flicker
+            // through 「已断开」 on its way back to 「已连接」 — the row itself was never at risk,
+            // because it is repainted from `previous`. The grace period keeps the last known state
+            // while the bridge comes back, and only a miss longer than the grace is reported offline.
+            long missSinceMs = result == null && !providerAnswered
+                    ? android.os.SystemClock.elapsedRealtime() : -1L;
             main.post(() -> {
                 Bundle previous = snapshot;
                 if (result != null) {
                     snapshot = result;
+                    silentSinceMs = -1L;
                 } else if (previous != null) {
                     Bundle offline = new Bundle(previous);
-                    offline.putBoolean("connected", false);
+                    if (missSinceMs < 0) {
+                        // The bridge answered "not registered": that is a real answer, keep it.
+                        offline.putBoolean("connected", false);
+                    } else {
+                        if (silentSinceMs < 0) silentSinceMs = missSinceMs;
+                        if (android.os.SystemClock.elapsedRealtime() - silentSinceMs
+                                >= SILENT_OFFLINE_GRACE_MS) {
+                            offline.putBoolean("connected", false);
+                        }
+                    }
                     snapshot = offline;
+                } else if (cached != null) {
+                    // A fresh host process with no bridge: the cache keeps the row and the tab stops
+                    // going empty. It is reported offline because the link is not there.
+                    snapshot = cached;
+                    HookRuntime.log("OHEALTH_DEVICE_SNAPSHOT_CACHED registered="
+                            + cached.getBoolean("registered"));
                 }
                 if (mainProcess) {
                     for (Object controller : liveControllers()) {
@@ -714,7 +754,7 @@ public final class OHealthDeviceHook {
                 }
             });
             // The first provider call often races process start. A miss used to leave the device tab empty.
-            boolean giveUp = result == null && snapshotAttempts >= 14;
+            boolean giveUp = result == null && snapshotAttempts >= RETRY_FAST_ATTEMPTS - 1;
             boolean nowRegistered = result != null && result.getBoolean("registered");
             Bundle shownNow = snapshot;
             boolean wasRegistered = shownNow != null && shownNow.getBoolean("registered", false);
@@ -724,10 +764,16 @@ public final class OHealthDeviceHook {
                         : "OHEALTH_DEVICE_SNAPSHOT registered=" + result.getBoolean("registered")
                         + " connected=" + result.getBoolean("connected"));
             }
-            if (result == null && snapshotAttempts < 15) {
+            if (result == null) {
                 if (snapshotAttempts == 0) HookRuntime.log("OHEALTH_DEVICE_SNAPSHOT_RETRY");
                 snapshotAttempts++;
-                worker.postDelayed(refresh[0], 2_000);
+                long delay = snapshotAttempts <= RETRY_FAST_ATTEMPTS ? RETRY_FAST_MS : RETRY_SLOW_MS;
+                if (snapshotAttempts == RETRY_FAST_ATTEMPTS + 1) {
+                    // The bridge was killed, not paused. Keep a slow poll alive: each turn reaches
+                    // the bridge provider, which is also what asks the system to start it again.
+                    HookRuntime.log("OHEALTH_DEVICE_SNAPSHOT_SLOW_POLL");
+                }
+                worker.postDelayed(refresh[0], delay);
             } else snapshotAttempts = 0;
         };
         ContentObserver observer = new ContentObserver(worker) {
@@ -746,9 +792,14 @@ public final class OHealthDeviceHook {
         });
     }
 
+    /** True once the bridge provider actually answered. A null answer with this set is the bridge
+     *  saying "nothing registered", which must clear the row rather than fall back to the cache. */
+    private static volatile boolean providerAnswered;
+
     private static Bundle fromProvider() {
         try {
             Bundle result = hostContext.getContentResolver().call(DeviceCardProvider.URI, "bandDisplay", null, null);
+            providerAnswered = result != null;
             // A missing or malformed IPC snapshot stays unknown. Removal waits for an explicit clear.
             if (result == null || !(result.get("registered") instanceof Boolean)) return null;
             if (result.getBoolean("registered") && (result.getString("deviceId", "").isBlank()
@@ -767,6 +818,73 @@ public final class OHealthDeviceHook {
         }
     }
 
+
+    /**
+     * Keeps the last answer this host received from the bridge. The host process outlives the bridge,
+     * and a killed bridge leaves no row at all, which reads on screen as the device vanishing.
+     */
+    private static void cacheSnapshot(Bundle result) {
+        try {
+            android.content.SharedPreferences prefs =
+                    hostContext.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE);
+            if (!result.getBoolean("registered")) {
+                // The bridge answered "unpaired". Drop the copy so the row cannot come back offline.
+                prefs.edit().clear().apply();
+                return;
+            }
+            prefs.edit()
+                    .putBoolean("registered", result.getBoolean("registered"))
+                    .putString("name", result.getString("name", ""))
+                    .putString("deviceId", result.getString("deviceId", ""))
+                    .putString("mac", result.getString("mac", ""))
+                    .putString("modelId", result.getString("modelId", ""))
+                    .putString("firmware", result.getString("firmware", ""))
+                    .putString("hardware", result.getString("hardware", ""))
+                    .putLong("registeredAtMs", result.getLong("registeredAtMs", 0))
+                    .putLong("lastSyncAtMs", result.getLong("lastSyncAtMs", 0))
+                    .putString("imageUri", result.getString("imageUri", ""))
+                    .apply();
+        } catch (Throwable failure) {
+            HookRuntime.log("OHEALTH_DEVICE_CACHE_WRITE_FAILED " + failure.getClass().getSimpleName());
+        }
+    }
+
+    /** The cached band, reported offline. Live state is never restored from a file. */
+    private static Bundle cachedSnapshot() {
+        try {
+            android.content.SharedPreferences prefs =
+                    hostContext.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE);
+            if (!prefs.getBoolean("registered", false)) return null;
+            String deviceId = prefs.getString("deviceId", "");
+            String mac = prefs.getString("mac", "");
+            String name = prefs.getString("name", "");
+            if (deviceId == null || deviceId.isBlank() || mac == null || mac.isBlank()
+                    || name == null || name.isBlank()) return null;
+            Bundle display = new Bundle();
+            display.putBoolean("registered", true);
+            display.putBoolean("connected", false);
+            display.putInt("battery", -1);
+            display.putBoolean("charging", false);
+            display.putString("name", name);
+            display.putString("deviceId", deviceId);
+            display.putString("mac", mac);
+            display.putString("modelId", prefs.getString("modelId", ""));
+            display.putString("firmware", prefs.getString("firmware", ""));
+            display.putString("hardware", prefs.getString("hardware", ""));
+            display.putLong("registeredAtMs", prefs.getLong("registeredAtMs", 0));
+            display.putLong("lastSyncAtMs", prefs.getLong("lastSyncAtMs", 0));
+            display.putLong("stepsToday", -1);
+            // The writer reads this to tell a fresh total from yesterday's leftover.
+            display.putLong("stepsAtMs", prefs.getLong("stepsAtMs", 0));
+            display.putInt("heartRate", -1);
+            display.putLong("lastUpdateMs", 0);
+            display.putString("imageUri", prefs.getString("imageUri", ""));
+            return display;
+        } catch (Throwable failure) {
+            HookRuntime.log("OHEALTH_DEVICE_CACHE_READ_FAILED " + failure.getClass().getSimpleName());
+            return null;
+        }
+    }
 
     private static void remember(Object controller) {
         synchronized (CONTROLLERS) {

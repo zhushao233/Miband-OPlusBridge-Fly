@@ -72,10 +72,10 @@ public final class ModuleStatusProvider extends ContentProvider {
 
     private static String authorizedPackage(Context context, int uid, String claimed) {
         List<String> owned = new ArrayList<>();
-        for (EnvironmentTargets.Target target : EnvironmentTargets.ALL) {
+        for (String packageName : EnvironmentTargets.PACKAGES) {
             try {
-                if (HostIdentity.uidHas(context, uid, target.packageName())) {
-                    owned.add(target.packageName());
+                if (HostIdentity.uidHas(context, uid, packageName)) {
+                    owned.add(packageName);
                 }
             } catch (RuntimeException ignored) {
                 // Package-manager lookup failures simply mean this UID cannot be trusted.
