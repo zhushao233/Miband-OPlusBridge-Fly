@@ -107,10 +107,10 @@ public final class LiveNoticeTemplate {
         return new Rendered(title.isEmpty() ? FALLBACK_TITLE : title, body, chip);
     }
 
-    /** The compact notice keeps the title fixed and carries only the current connection state. */
+    /** The compact notice uses the connection state as its only line. */
     public static Rendered simple(String status) {
         String value = clean(status);
-        return new Rendered(FALLBACK_TITLE, value.isEmpty() ? DEFAULT_STATUS : value, "");
+        return new Rendered(value.isEmpty() ? DEFAULT_STATUS : value, "", "");
     }
 
     /**

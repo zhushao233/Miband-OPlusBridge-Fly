@@ -151,13 +151,13 @@ public final class LiveNoticeTemplateTest {
 
     @Test public void simpleNoticeCarriesOnlyTheConnectionState() {
         var connected = LiveNoticeTemplate.simple("已连接");
-        assertEquals("手环连接", connected.title());
-        assertEquals("已连接", connected.body());
+        assertEquals("已连接", connected.title());
+        assertEquals("", connected.body());
         assertEquals("", connected.chip());
 
         var starting = LiveNoticeTemplate.simple(" ");
-        assertEquals("手环连接", starting.title());
-        assertEquals("正在连接手环", starting.body());
+        assertEquals("正在连接手环", starting.title());
+        assertEquals("", starting.body());
         assertEquals("", starting.chip());
     }
 
