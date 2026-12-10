@@ -16,6 +16,8 @@ import android.os.IBinder;
 import io.github.zhushao233.mibandoplusbridge.fly.R;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BandStateRepository;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BetaPolicy;
+import io.github.zhushao233.mibandoplusbridge.fly.notify.LiveNotificationSettings;
+import io.github.zhushao233.mibandoplusbridge.fly.notify.LiveNoticeTemplate;
 import io.github.zhushao233.mibandoplusbridge.fly.notify.SleepProtectionSchedule;
 import io.github.zhushao233.mibandoplusbridge.fly.protocol.BandDndCommand;
 import io.github.zhushao233.mibandoplusbridge.fly.protocol.SppDiagnosticClient;
@@ -27,6 +29,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** Keeps one authenticated SPP session for the whole NATIVE ownership period and reconnects after the link drops. */
 public final class BandLiveService extends Service {
@@ -43,8 +46,12 @@ public final class BandLiveService extends Service {
     private static final long PENDING_MANUAL_SYNC_TTL_MS = 30_000L;
     /** A foreground start that is accepted but dropped raises nothing. Give it this long to arrive. */
     private static final long START_CONFIRM_MS = 3_000L;
+    /** Wake just after the minute boundary so the rounded inline label is already due. */
+    private static final long INLINE_REFRESH_SETTLE_MS = 50L;
     private static final long MANUAL_SYNC_OVERRIDE_TTL_MS = 60_000L;
     private static volatile BandLiveService instance;
+    /** Cancels a delayed root fallback after an explicit stop or removal. */
+    private static final AtomicLong stopGeneration = new AtomicLong();
     private static volatile long pendingManualSyncAtMs;
     private static volatile String pendingManualSyncRequestId = "";
     private static final Object DEVICE_LOG_LOCK = new Object();
@@ -121,8 +128,17 @@ public final class BandLiveService extends Service {
     private volatile int lastBattery = -1;
     /** Latest step total, -1 until one has been stored. Precedes the level on the same notice line. */
     private volatile long lastSteps = -1;
-    /** Last title handed to {@link #show}. The one-second repaint reuses it instead of reading prefs. */
-    private volatile String noticeTitle = "";
+    /** Latest heart rate from today, -1 until one has been stored. */
+    private volatile int lastHeartRate = -1;
+    private volatile int lastSleepMinutes = -1;
+    private volatile int lastStress = -1;
+    /** Latest registered name and sync time, reused by notice repaints. */
+    private volatile String knownDeviceName = "";
+    private volatile long lastSyncAtMs;
+    private volatile LiveNoticeContent noticeContent =
+            new LiveNoticeContent("正在连接手环", "", false, -1, -1, -1, 0L, -1, -1);
+    private volatile LiveNotificationSettings.Snapshot liveNoticeSettings =
+            LiveNotificationSettings.defaults();
     private io.github.zhushao233.mibandoplusbridge.fly.voice.VoiceAssistantController voiceAssistant;
     private final Object alarmLock = new Object();
     private final Object voiceCommandLock = new Object();
@@ -144,6 +160,9 @@ public final class BandLiveService extends Service {
     private static final android.content.ComponentName HEALTH_SERVICE = new android.content.ComponentName(
             HEALTH_PACKAGE, "com.heytap.health.rpc.host.HealthRpcMsgService");
     private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable inlineNoticeRefresh = this::refreshInlineNotice;
+    /** Set only by the serialized notice callback; -1 forces the first startForeground call. */
+    private int foregroundTypes = -1;
     private volatile boolean healthBound;
     private final android.content.ServiceConnection healthConnection = new android.content.ServiceConnection() {
         @Override public void onServiceConnected(android.content.ComponentName name, IBinder binder) {
@@ -306,12 +325,14 @@ public final class BandLiveService extends Service {
     public static void ensureProcess(Context context) {
         BandLiveService live = instance;
         if (live != null && !live.stopRequested) return;
+        if (!mayWake(context)) return;
         try {
             start(context);
         } catch (RuntimeException refused) {
             // A refused start here is the common case after ColorOS caches this process. The root
-            // channel is the only path left, and it is throttled inside HostKeepAlive.
-            HostKeepAlive.startBridgeAsync(context);
+            // channel is only useful while the session is still allowed; admission failures pass
+            // through here too and must not become a shell restart loop.
+            if (mayWake(context)) HostKeepAlive.startBridgeAsync(context);
         }
     }
     /** True while this process hosts the service and a stop has not been requested. */
@@ -349,11 +370,21 @@ public final class BandLiveService extends Service {
     }
 
     public static boolean mayWake(Context context) {
-        if (context == null || diagnosticPaused) return false;
-        if (BetaPolicy.expired()) return false;
-        if (!context.getSystemService(android.os.UserManager.class).isUserUnlocked()) return false;
-        if (!new BandStateRepository(context).isRegistered()) return false;
-        return new OwnershipController(context).nativeReady();
+        if (context == null) return false;
+        boolean unlocked = context.getSystemService(android.os.UserManager.class).isUserUnlocked();
+        boolean registered = unlocked && new BandStateRepository(context).isRegistered();
+        boolean nativeReady = registered && new OwnershipController(context).nativeReady();
+        return mayWake(registered, nativeReady, unlocked, diagnosticPaused, BetaPolicy.expired());
+    }
+
+    static boolean mayWake(boolean registered, boolean nativeReady, boolean unlocked,
+            boolean paused, boolean expired) {
+        return registered && nativeReady && unlocked && !paused && !expired;
+    }
+
+    static boolean startBlocked(boolean expired, boolean paused, boolean unlocked,
+            boolean registered) {
+        return expired || paused || !unlocked || !registered;
     }
 
     private static void admit(Context context) {
@@ -371,6 +402,7 @@ public final class BandLiveService extends Service {
     }
 
     private static void launch(Context context, boolean waitForRoot) {
+        long stopAtLaunch = stopGeneration.get();
         try {
             context.startForegroundService(new Intent(context, BandLiveService.class));
         } catch (RuntimeException backgroundRejected) {
@@ -391,12 +423,16 @@ public final class BandLiveService extends Service {
                 Thread.currentThread().interrupt();
                 return;
             }
+            if (stopAtLaunch != stopGeneration.get()) return;
             BandLiveService live = instance;
-            if (live == null || live.stopRequested) HostKeepAlive.startBridgeAsync(context);
+            if ((live == null || live.stopRequested) && mayWake(context)) {
+                HostKeepAlive.startBridgeAsync(context);
+            }
         }, "OplusBandStartConfirm").start();
     }
 
     public static void stop(Context context) {
+        stopGeneration.incrementAndGet();
         BandLiveService live = instance;
         if (live != null) live.requestStop();
         context.stopService(new Intent(context, BandLiveService.class));
@@ -1373,6 +1409,19 @@ public final class BandLiveService extends Service {
         if (live != null && !live.stopRequested) live.calls.refresh();
     }
 
+    /** Applies a saved live-notice template without waiting for the next reconnect. */
+    public static void refreshLiveNotice(Context context) {
+        BandLiveService live = instance;
+        if (live == null || live.stopRequested) return;
+        LiveNotificationSettings.Snapshot settings =
+                LiveNotificationSettings.load(context.getApplicationContext());
+        live.main.post(() -> {
+            if (live.stopRequested) return;
+            live.liveNoticeSettings = settings;
+            live.show(live.noticeContent);
+        });
+    }
+
     @Override public void onCreate() {
         super.onCreate();
         io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.start(this);
@@ -1427,6 +1476,10 @@ public final class BandLiveService extends Service {
         calls = new io.github.zhushao233.mibandoplusbridge.fly.notify.PhoneCallMonitor(this, coordinator);
         io.github.zhushao233.mibandoplusbridge.fly.notify.BandNotificationListener.ensureEnabled(this);
         HostKeepAlive.runRoot(() -> {
+            if (!mayWake(BandLiveService.this)) {
+                io.github.zhushao233.mibandoplusbridge.fly.service.RootFreezeGuard.stop(BandLiveService.this);
+                return;
+            }
             try {
                 new OwnershipController(this).keepAwake();
                 io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this, "KEEP_AWAKE");
@@ -1436,6 +1489,20 @@ public final class BandLiveService extends Service {
             io.github.zhushao233.mibandoplusbridge.fly.service.RootFreezeGuard.start(this);
         });
         instance = this;
+        liveNoticeSettings = LiveNotificationSettings.load(this);
+        try {
+            BandStateRepository initial = new BandStateRepository(this);
+            knownDeviceName = initial.name();
+            lastSyncAtMs = initial.lastSyncAtMs();
+            lastHeartRate = todayHeartRate(initial.heartRate(), initial.heartRateAtMs(),
+                    System.currentTimeMillis());
+            lastSleepMinutes = initial.sleepMinutes();
+            lastStress = initial.stress();
+        } catch (RuntimeException ignored) { }
+        coordinator.execute(() -> {
+            if (stopRequested) return;
+            BandStateRepository.refreshStoredHealth(this);
+        });
         sleepProtectionWindow = SleepProtectionSchedule.load(this);
         sleepPauseOn = io.github.zhushao233.mibandoplusbridge.fly.notify.SleepMusic.enabled(this);
         long armed = io.github.zhushao233.mibandoplusbridge.fly.notify.SleepMusic.armedAt(this);
@@ -1445,9 +1512,6 @@ public final class BandLiveService extends Service {
         }
         sleepArmedAtMs = sleepPauseOn ? armed : Long.MAX_VALUE;
         coordinator.scheduleAtFixedRate(this::tick, 1, 1, TimeUnit.MINUTES);
-        // The notice chip counts seconds, which the minute cadence above cannot drive. This only
-        // repaints the existing notice and stops as soon as the session is gone.
-        coordinator.scheduleAtFixedRate(this::repaintCountdown, 0, 1, TimeUnit.SECONDS);
         heldExpiry.sync();
         try {
             IntentFilter bluetooth = new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED);
@@ -1476,7 +1540,27 @@ public final class BandLiveService extends Service {
     @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (BetaPolicy.expired()) {
+        boolean expired = BetaPolicy.expired();
+        boolean paused = diagnosticPaused;
+        boolean unlocked = getSystemService(android.os.UserManager.class).isUserUnlocked();
+        boolean registered = false;
+        if (!expired && !paused && unlocked) {
+            try {
+                registered = new BandStateRepository(this).isRegistered();
+            } catch (RuntimeException locked) {
+                // A locked credential store counts as unavailable, never as permission to start.
+            }
+        }
+        if (startBlocked(expired, paused, unlocked, registered)) {
+            // startForegroundService() requires this call even when the session is no longer valid.
+            // Without it, the shell guard or a host notification start would crash the process after
+            // the five-second contract expires.
+            ensureForegroundContract("连接已暂停");
+            // onCreate() schedules the root guard asynchronously. Drop its flag here as well, so an
+            // invalid wake cannot leave a dormant shell polling after this service stops itself.
+            io.github.zhushao233.mibandoplusbridge.fly.service.RootFreezeGuard.stop(this);
+        }
+        if (expired) {
             io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
                     "BETA_EXPIRED service start");
             pendingManualSyncAtMs = 0;
@@ -1485,8 +1569,7 @@ public final class BandLiveService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        if (diagnosticPaused || !getSystemService(android.os.UserManager.class).isUserUnlocked()
-                || !new BandStateRepository(this).isRegistered()) {
+        if (startBlocked(false, paused, unlocked, registered)) {
             pendingManualSyncAtMs = 0;
             clearTransientCollectionStatus();
             requestStop();
@@ -1524,11 +1607,30 @@ public final class BandLiveService extends Service {
         return START_STICKY;
     }
 
+    /** Fulfils the foreground-service contract without waiting for the full notice renderer. */
+    private void ensureForegroundContract(String status) {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        NotificationChannel channel = new NotificationChannel(
+                CHANNEL, "手环连接", NotificationManager.IMPORTANCE_LOW);
+        channel.setShowBadge(false);
+        manager.createNotificationChannel(channel);
+        Notification notification = new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle("手环连接")
+                .setContentText(status)
+                .setOnlyAlertOnce(true)
+                .setOngoing(true)
+                .build();
+        int types = foregroundServiceTypes();
+        startForeground(NOTICE, notification, types);
+        foregroundTypes = types;
+    }
+
     /** ColorOS freezes a process whose task was swiped, even while this service is still running. */
     @Override public void onTaskRemoved(android.content.Intent rootIntent) {
         if (stopRequested || !mayWake(this)) return;
         io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this, "TASK_REMOVED keep");
-        show(noticeState.invalidateTitleForTaskRemoved("正在连接手环"));
+        showStatus("正在连接手环");
         io.github.zhushao233.mibandoplusbridge.fly.notify.BandNotificationListener.ensureEnabled(this);
         // A swipe can restart the process with only onTaskRemoved delivered. Waking a worker that
         // was never submitted would leave the foreground notice on 「正在连接手环」 forever.
@@ -1549,7 +1651,7 @@ public final class BandLiveService extends Service {
         // Stamp the heartbeat before submitting: if the worker never gets a thread, tick() can
         // still notice the missing supervisor instead of waiting for a beat that will never come.
         supervisorBeatMs = android.os.SystemClock.elapsedRealtime();
-        show("正在连接手环");
+        showStatus("正在连接手环");
         io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
                 "supervisor start " + reason);
         submitSupervisor();
@@ -1569,6 +1671,7 @@ public final class BandLiveService extends Service {
             stopRequested = true;
             stopLock.notifyAll();
         }
+        main.removeCallbacks(inlineNoticeRefresh);
         WorkoutLocationRelay relay = workoutLocationRelay;
         if (relay != null) relay.onSessionClosed();
         io.github.zhushao233.mibandoplusbridge.fly.notify.WatchCallHeadset.release(this);
@@ -1610,7 +1713,7 @@ public final class BandLiveService extends Service {
                             + repository.isRegistered() + " mode=" + owner.mode()
                             + " ready=" + owner.nativeReady();
                     android.util.Log.i("OplusBandBridge", status);
-                    show("连接已暂停");
+                    showStatus("连接已暂停");
                     break;
                 }
                 bindHealthHost();
@@ -1664,7 +1767,11 @@ public final class BandLiveService extends Service {
                         // follows the level instead of freezing at the value seen on connect.
                         lastBattery = result.batteryPercent();
                         lastSteps = todaySteps(repository);
-                        show(noticeState.connectedTitle(repository.name()), statusLine());
+                        lastHeartRate = todayHeartRate(repository.heartRate(),
+                                repository.heartRateAtMs(), System.currentTimeMillis());
+                        lastSleepMinutes = repository.sleepMinutes();
+                        lastStress = repository.stress();
+                        showConnected(repository.name(), lastSteps, lastBattery);
                     }, queue -> {
                         coordinator.execute(() -> {
                         if (client != active || stopRequested) {
@@ -1702,7 +1809,12 @@ public final class BandLiveService extends Service {
                             // instead of leaving the value seen at connect time on screen.
                             if (!stopRequested && epoch == sessionEpoch) {
                                 lastSteps = todaySteps(repository);
-                                show(noticeState.connectedTitle(repository.name()), statusLine());
+                                lastSyncAtMs = repository.lastSyncAtMs();
+                                lastHeartRate = todayHeartRate(repository.heartRate(),
+                                        repository.heartRateAtMs(), System.currentTimeMillis());
+                                lastSleepMinutes = repository.sleepMinutes();
+                                lastStress = repository.stress();
+                                showConnected(repository.name(), lastSteps, lastBattery);
                             }
                             weatherSync.releaseForecast(weatherEpoch[0]);
                         }, reason -> {
@@ -1877,16 +1989,24 @@ public final class BandLiveService extends Service {
                         if (command.getType() == 8 && command.getSubtype() == 47 && command.hasHealth()
                                 && command.getHealth().hasRealTimeStats()) {
                             int steps = command.getHealth().getRealTimeStats().getSteps();
+                            int heartRate = command.getHealth().getRealTimeStats().getHeartRate();
                             coordinator.execute(() -> {
-                                if (epoch != sessionEpoch || steps < 0 || steps > 200_000) return;
+                                if (epoch != sessionEpoch) return;
+                                long nowMs = System.currentTimeMillis();
                                 try {
-                                    repository.recordDailySteps(steps, System.currentTimeMillis(), true);
+                                    if (steps >= 0 && steps <= 200_000) {
+                                        repository.recordDailySteps(steps, nowMs, true);
+                                    }
+                                    if (heartRate > 0 && heartRate <= 250) {
+                                        repository.recordSport(-1, heartRate, nowMs);
+                                    }
                                 } catch (RuntimeException ignored) { }
                                 // The notice carries the step count, so a live sample repaints it. The frame
                                 // arrives far more often than the total changes, which is why
                                 // NoticeState dedupes on the rendered line and not on this call.
-                                lastSteps = steps;
-                                show(noticeState.connectedTitle(repository.name()), statusLine());
+                                if (steps >= 0 && steps <= 200_000) lastSteps = steps;
+                                if (heartRate > 0 && heartRate <= 250) lastHeartRate = heartRate;
+                                showConnected(repository.name(), lastSteps, lastBattery);
                                 if (steps > 0) stopRealtimeStats();
                             });
                         }
@@ -1901,7 +2021,7 @@ public final class BandLiveService extends Service {
                     status = failure instanceof SppDiagnosticClient.Failure typed
                             ? typed.code : failure.getClass().getSimpleName();
                     if ("OFFICIAL_PAIRING_REQUIRED".equals(status)) repairBond();
-                    show(statusCopy(status));
+                    showStatus(statusCopy(status));
                 } finally {
                     WorkoutLocationRelay relay = workoutLocationRelay;
                     workoutLocationRelay = null;
@@ -2004,6 +2124,22 @@ public final class BandLiveService extends Service {
         getContentResolver().notifyChange(io.github.zhushao233.mibandoplusbridge.fly.integration.DeviceCardProvider.URI, null);
         if ("HEALTH_LOCAL_RECORDS_READY".equals(status)) {
             HealthConnectSync.requestIfDue(this);
+            coordinator.execute(() -> {
+                if (stopRequested || commands == null) return;
+                try {
+                    BandStateRepository repository = new BandStateRepository(this);
+                    int sleepMinutes = repository.sleepMinutes();
+                    int stress = repository.stress();
+                    if (sleepMinutes == lastSleepMinutes && stress == lastStress) return;
+                    lastSleepMinutes = sleepMinutes;
+                    lastStress = stress;
+                    main.post(() -> {
+                        if (!stopRequested) showConnected(knownDeviceName, lastSteps, lastBattery);
+                    });
+                } catch (RuntimeException unavailable) {
+                    // A locked snapshot keeps the last rendered health values.
+                }
+            });
         }
     }
 
@@ -2529,9 +2665,21 @@ public final class BandLiveService extends Service {
         }
         if (queue == null || historySync == null) return;
         if (!healthBound) bindHealthHost();
-        if (!new BandStateRepository(this).isRegistered()) {
+        BandStateRepository repository = new BandStateRepository(this);
+        if (!repository.isRegistered()) {
             requestStop();
             return;
+        }
+        int heartRate = todayHeartRate(repository.heartRate(), repository.heartRateAtMs(),
+                System.currentTimeMillis());
+        int sleepMinutes = repository.sleepMinutes();
+        int stress = repository.stress();
+        if (heartRate != lastHeartRate || sleepMinutes != lastSleepMinutes || stress != lastStress) {
+            lastHeartRate = heartRate;
+            lastSleepMinutes = sleepMinutes;
+            lastStress = stress;
+            String name = repository.name();
+            main.post(() -> showConnected(name, lastSteps, lastBattery));
         }
         long now = System.nanoTime();
         updateNightTransition(now);
@@ -2589,21 +2737,6 @@ public final class BandLiveService extends Service {
             weatherSync.sendIfChanged();
         }
         maybeWakeCatchup(now, nowMs, evidence);
-    }
-
-    /**
-     * Redraws the notice for the countdown. The chip counts seconds, so this runs on its own
-     * one-second cadence instead of the per-minute tick; the notice state compares the rendered
-     * values, so a second that does not change the label posts nothing.
-     */
-    private void repaintCountdown() {
-        if (stopRequested || commands == null) return;
-        main.post(() -> {
-            if (stopRequested || commands == null) return;
-            // The title only changes when the band is renamed or the session restarts, so the
-            // per-second path reuses the last one instead of reopening the encrypted prefs.
-            show(noticeState.connectedTitle(noticeTitle), statusLine());
-        });
     }
 
     private static boolean retryable(String code) {
@@ -3284,27 +3417,65 @@ public final class BandLiveService extends Service {
         return hex.toString();
     }
 
-    private void show(String title) {
-        show(title, "");
+    private record LiveNoticeContent(String status, String deviceName, boolean connected,
+                                     long steps, int battery, int heartRate, long lastSyncAtMs,
+                                     int sleepMinutes, int stress) {}
+
+    /** The schedule is the only timeline input the notice needs for its Chronometer. */
+    private record LiveNoticeCountdown(long dueNanos) {
+        boolean scheduled() {
+            return dueNanos > 0;
+        }
     }
 
-    private void show(String title, String text) {
-        String line = text == null ? "" : text;
-        String caption = countdownChip();
-        noticeTitle = title == null ? "" : title;
-        noticeState.update(title, line, caption, () -> {
+    private record RenderedNotice(String title, String body, String chip, boolean custom) {}
+
+    private void showStatus(String status) {
+        String value = status == null || status.isBlank()
+                ? LiveNoticeTemplate.DEFAULT_STATUS : status;
+        show(new LiveNoticeContent(value, knownDeviceName, false, -1, -1, -1, lastSyncAtMs,
+                -1, -1));
+    }
+
+    private void showConnected(String deviceName, long steps, int battery) {
+        String name = deviceName == null ? "" : deviceName.trim();
+        if (!name.isEmpty()) knownDeviceName = name;
+        show(new LiveNoticeContent("已连接", name.isEmpty() ? knownDeviceName : name,
+                true, steps, battery, lastHeartRate, lastSyncAtMs, lastSleepMinutes, lastStress));
+    }
+
+    private void show(LiveNoticeContent content) {
+        LiveNoticeContent value = content == null
+                ? new LiveNoticeContent("正在连接手环", knownDeviceName, false,
+                        -1, -1, -1, lastSyncAtMs, -1, -1)
+                : content;
+        noticeContent = value;
+        if (value.deviceName() != null && !value.deviceName().isBlank()) {
+            knownDeviceName = value.deviceName().trim();
+        }
+        LiveNoticeCountdown countdown = new LiveNoticeCountdown(nextHealthAtNanos);
+        RenderedNotice rendered = renderNotice(value, countdown);
+        String title = rendered.title();
+        String line = rendered.body();
+        boolean showChip = !rendered.chip().isEmpty();
+        // The capsule text itself is driven by Chronometer, so only its presence belongs in the
+        // no-op key. The due nanos rebase the Chronometer when the next round moves.
+        String caption = showChip ? "1" : "";
+        scheduleInlineNoticeRefresh(countdown);
+        noticeState.update(title, line, caption, rendered.custom(), countdown.dueNanos(), () -> {
             NotificationManager manager = getSystemService(NotificationManager.class);
             NotificationChannel channel = new NotificationChannel(CHANNEL, "手环连接", NotificationManager.IMPORTANCE_LOW);
             channel.setShowBadge(false);
             manager.createNotificationChannel(channel);
         }, (offered, postedLine) -> {
             Notification.Builder notice = new Notification.Builder(this, CHANNEL)
-                    .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+                    .setSmallIcon(R.drawable.ic_notification)
                     .setContentTitle(title)
                     .setOnlyAlertOnce(true)
                     .setOngoing(true);
             if (!line.isEmpty()) notice.setContentText(line);
-            android.widget.RemoteViews body = noticeBody(title, line, caption);
+            android.widget.RemoteViews body = noticeBody(
+                    title, line, showChip, countdown, rendered.custom());
             if (body != null) {
                 notice.setStyle(new Notification.DecoratedCustomViewStyle());
                 notice.setCustomContentView(body);
@@ -3316,45 +3487,122 @@ public final class BandLiveService extends Service {
                                 android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT))
                         .build());
             }
-            int types = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
-            if (locationForeground) types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION;
+            int types = foregroundServiceTypes();
+            Notification built = notice.build();
+            if (foregroundTypes == types) {
+                getSystemService(NotificationManager.class).notify(NOTICE, built);
+                return;
+            }
             try {
-                startForeground(NOTICE, notice.build(), types);
+                startForeground(NOTICE, built, types);
+                foregroundTypes = types;
             } catch (SecurityException | IllegalStateException denied) {
                 if (!locationForeground) throw denied;
                 locationForeground = false;
                 io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
                         "GPS_RELAY_FGS_DENIED " + denied.getClass().getSimpleName());
-                startForeground(NOTICE, notice.build(),
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+                int fallback = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
+                startForeground(NOTICE, built, fallback);
+                foregroundTypes = fallback;
             }
         });
     }
 
-    /** Steps first, then the level, on one line: 「步数 12345 · 电量 80%」. */
-    private String statusLine() {
-        return statusLine(lastSteps, lastBattery);
+    private int foregroundServiceTypes() {
+        int types = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
+        if (locationForeground) types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION;
+        return types;
+    }
+
+    private RenderedNotice renderNotice(LiveNoticeContent content, LiveNoticeCountdown countdown) {
+        String countdownLabel = countdownChip(countdown);
+        LiveNotificationSettings.Snapshot settings = liveNoticeSettings;
+        if (!settings.enabled()) {
+            LiveNoticeTemplate.Rendered simple = LiveNoticeTemplate.simple(content.status());
+            return new RenderedNotice(simple.title(), simple.body(), "", true);
+        }
+        LiveNoticeTemplate.CountdownMode mode = settings.countdownMode();
+        LiveNoticeTemplate.Snapshot snapshot = new LiveNoticeTemplate.Snapshot(
+                content.status(), content.deviceName(), content.steps(), content.battery(),
+                content.heartRate(), content.lastSyncAtMs(), countdownLabel,
+                content.sleepMinutes(), content.stress());
+        LiveNoticeTemplate.Rendered rendered = LiveNoticeTemplate.render(
+                settings.titleTemplate(), settings.bodyTemplate(), mode, snapshot,
+                java.time.ZoneId.systemDefault(), System.currentTimeMillis());
+        return new RenderedNotice(
+                io.github.zhushao233.mibandoplusbridge.fly.notify.NotificationRelay
+                        .sanitize(rendered.title()),
+                io.github.zhushao233.mibandoplusbridge.fly.notify.NotificationRelay
+                        .sanitize(rendered.body()),
+                io.github.zhushao233.mibandoplusbridge.fly.notify.NotificationRelay
+                        .sanitize(rendered.chip()), true);
     }
 
     /**
      * The custom notice body: the status line, then the countdown capsule. Returns null when the
      * chip has nothing to show, so the notice falls back to the plain text layout.
      */
-    private android.widget.RemoteViews noticeBody(String title, String line, String chip) {
-        if (chip == null || chip.isEmpty()) return null;
+    private android.widget.RemoteViews noticeBody(String title, String line, boolean showChip,
+                                                  LiveNoticeCountdown countdown, boolean custom) {
+        if (!custom && !showChip) return null;
         android.widget.RemoteViews body = new android.widget.RemoteViews(getPackageName(), R.layout.notice_band_live);
         body.setTextViewText(R.id.notice_title, title);
         body.setTextViewText(R.id.notice_line, line);
-        body.setTextViewText(R.id.notice_countdown, chip);
+        if (showChip) {
+            long leftNanos = Math.max(0L, countdown.dueNanos() - System.nanoTime());
+            long leftMs = ceilMillis(leftNanos);
+            long base = android.os.SystemClock.elapsedRealtime() + leftMs;
+            body.setChronometerCountDown(R.id.notice_countdown, true);
+            body.setChronometer(R.id.notice_countdown, base, null, leftMs > 0L);
+        }
+        if (custom) {
+            body.setViewVisibility(R.id.notice_line,
+                    line == null || line.isEmpty() ? android.view.View.GONE : android.view.View.VISIBLE);
+            body.setViewVisibility(R.id.notice_countdown,
+                    showChip ? android.view.View.VISIBLE : android.view.View.GONE);
+        }
         return body;
+    }
+
+    /**
+     * The inline variable is minute-granular, so it only needs a wake-up on the next minute
+     * boundary. The capsule and hidden modes never arm this task.
+     */
+    private void scheduleInlineNoticeRefresh(LiveNoticeCountdown countdown) {
+        main.removeCallbacks(inlineNoticeRefresh);
+        LiveNotificationSettings.Snapshot settings = liveNoticeSettings;
+        if (stopRequested || !settings.enabled()
+                || settings.countdownMode() != LiveNoticeTemplate.CountdownMode.INLINE) return;
+        long delayMs = nextInlineRefreshDelayMs(countdown.dueNanos(), System.nanoTime());
+        if (delayMs >= 0) main.postDelayed(inlineNoticeRefresh, delayMs);
+    }
+
+    private void refreshInlineNotice() {
+        if (stopRequested) return;
+        show(noticeContent);
+    }
+
+    /** Milliseconds until the next rounded-minute label, or -1 when no further refresh is due. */
+    static long nextInlineRefreshDelayMs(long dueNanos, long nowNanos) {
+        if (dueNanos <= 0) return -1;
+        long leftNanos = dueNanos - nowNanos;
+        if (leftNanos <= 0) return -1;
+        long leftMs = ceilMillis(leftNanos);
+        long remainder = leftMs % 60_000L;
+        return (remainder == 0L ? 60_000L : remainder) + INLINE_REFRESH_SETTLE_MS;
+    }
+
+    private static long ceilMillis(long nanos) {
+        if (nanos <= 0) return 0L;
+        return (nanos + 999_999L) / 1_000_000L;
     }
 
     /**
      * The capsule label, 「12:05」. Only the remaining time sits in the chip: the chip itself is
      * what marks it as the wait until the next round, so no sentence is needed on the notice.
      */
-    private String countdownChip() {
-        long seconds = refreshCountdownSeconds(nextHealthAtNanos, System.nanoTime());
+    private String countdownChip(LiveNoticeCountdown countdown) {
+        long seconds = refreshCountdownSeconds(countdown.dueNanos(), System.nanoTime());
         return seconds < 0 ? "" : formatCountdown(seconds);
     }
 
@@ -3382,12 +3630,18 @@ public final class BandLiveService extends Service {
      * never the one-second repaint, so the preference write costs nothing.
      */
     private void scheduleNextHealth(long dueNanos) {
+        long previous = nextHealthAtNanos;
         nextHealthAt = dueNanos;
         nextHealthAtNanos = dueNanos;
         long dueMs = System.currentTimeMillis()
                 + TimeUnit.NANOSECONDS.toMillis(dueNanos - System.nanoTime());
         getSharedPreferences(LIVE_PREFS, MODE_PRIVATE).edit()
                 .putLong(NEXT_HEALTH_DUE_MS, dueMs).apply();
+        if (previous != dueNanos) {
+            main.post(() -> {
+                if (!stopRequested) show(noticeContent);
+            });
+        }
     }
 
     /**
@@ -3426,6 +3680,15 @@ public final class BandLiveService extends Service {
         return sampled.equals(today) ? steps : -1;
     }
 
+    /** Heart rate follows the same day rule as steps, so yesterday's value is not shown as current. */
+    static int todayHeartRate(int heartRate, long measuredAtMs, long nowMs) {
+        if (heartRate <= 0 || heartRate > 250 || measuredAtMs <= 0) return -1;
+        java.time.ZoneId zone = java.time.ZoneId.systemDefault();
+        var sampled = java.time.Instant.ofEpochMilli(measuredAtMs).atZone(zone).toLocalDate();
+        var today = java.time.Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate();
+        return sampled.equals(today) ? heartRate : -1;
+    }
+
     /** A missing sample drops its own half instead of printing a placeholder. */
     static String statusLine(long steps, int battery) {
         String stepText = steps >= 0 ? "步数 " + steps : "";
@@ -3442,9 +3705,8 @@ public final class BandLiveService extends Service {
         main.post(() -> {
             if (stopRequested || locationForeground != active) return;
             // Only the foreground type changed; keep the battery line that is already on screen.
-            show(noticeState.refreshTitle(noticeState.connectedTitle(
-                            new BandStateRepository(this).name())),
-                    statusLine());
+            noticeState.refreshTitle("");
+            show(noticeContent);
         });
     }
 
@@ -3533,11 +3795,14 @@ public final class BandLiveService extends Service {
         private boolean bondRepairOffered;
         private boolean bondRepairShown;
         private boolean channelCreated;
+        private boolean custom;
         private String title = "";
         /** Text under the title. Battery lives here so the title stays the device name. */
         private String text = "";
-        /** The countdown capsule label. Changes every minute while {@link #text} does not. */
+        /** Whether the countdown capsule is present; the Chronometer owns the changing value. */
         private String caption = "";
+        /** Rebase marker for the Chronometer; a new due time must be posted even if text matches. */
+        private long timelineKey;
 
         synchronized void setBondRepairOffered(boolean offered) {
             bondRepairOffered = offered;
@@ -3571,20 +3836,30 @@ public final class BandLiveService extends Service {
             update(nextTitle, nextText, "", createChannel, postNotice);
         }
 
-        /**
-         * {@code nextCaption} is the countdown capsule. It changes every minute while the line
-         * above it does not, so it has to take part in the no-op check or the notice would stop
-         * counting down as soon as the step and battery values settled.
-         */
+        /** {@code nextCaption} marks whether the countdown capsule is present. */
         synchronized void update(String nextTitle, String nextText, String nextCaption,
                 Runnable createChannel,
+                java.util.function.BiConsumer<Boolean, String> postNotice) {
+            update(nextTitle, nextText, nextCaption, false, 0L, createChannel, postNotice);
+        }
+
+        synchronized void update(String nextTitle, String nextText, String nextCaption,
+                boolean nextCustom, Runnable createChannel,
+                java.util.function.BiConsumer<Boolean, String> postNotice) {
+            update(nextTitle, nextText, nextCaption, nextCustom, 0L, createChannel, postNotice);
+        }
+
+        synchronized void update(String nextTitle, String nextText, String nextCaption,
+                boolean nextCustom, long nextTimelineKey, Runnable createChannel,
                 java.util.function.BiConsumer<Boolean, String> postNotice) {
             // One shot: the action rides only on the notice that statusCopy just produced.
             boolean offered = bondRepairOffered;
             bondRepairOffered = false;
             // The battery line changes on its own, so an unchanged title is no longer a no-op.
             if (nextTitle.equals(title) && nextText.equals(text)
-                    && nextCaption.equals(caption) && offered == bondRepairShown) return;
+                    && nextCaption.equals(caption) && nextCustom == custom
+                    && nextTimelineKey == timelineKey
+                    && offered == bondRepairShown) return;
             if (!channelCreated) {
                 createChannel.run();
                 channelCreated = true;
@@ -3593,6 +3868,8 @@ public final class BandLiveService extends Service {
             title = nextTitle;
             text = nextText;
             caption = nextCaption;
+            custom = nextCustom;
+            timelineKey = nextTimelineKey;
             bondRepairShown = offered;
         }
     }
@@ -3781,6 +4058,7 @@ public final class BandLiveService extends Service {
 
     @Override public void onDestroy() {
         if (instance == this) instance = null;
+        main.removeCallbacks(inlineNoticeRefresh);
         WorkoutLocationRelay relay = workoutLocationRelay;
         workoutLocationRelay = null;
         if (relay != null) relay.onSessionClosed();

@@ -23,6 +23,46 @@ public final class Copy {
     public static final String SETTINGS_APPEARANCE = "外观";
     public static final String SETTINGS_THEME = "主题与布局";
     public static final String SETTINGS_THEME_SUMMARY = "自定义更多主题与布局选项";
+    public static final String SETTINGS_NOTIFICATION = "通知";
+    public static final String SETTINGS_NOTIFICATION_APPEARANCE = "通知与外观";
+    public static final String SETTINGS_NOTIFICATION_ROW = "常驻通知";
+    public static final String SETTINGS_NOTIFICATION_SIMPLE = "简洁通知 · 仅显示连接状态";
+    public static final String SETTINGS_NOTIFICATION_CHIP = "高级通知 · 右侧显示同步倒计时";
+    public static final String SETTINGS_NOTIFICATION_INLINE = "高级通知 · 正文显示分钟级同步倒计时";
+    public static final String SETTINGS_NOTIFICATION_HIDDEN = "高级通知 · 同步倒计时已隐藏";
+    public static final String LIVE_NOTICE_TITLE = "常驻通知";
+    public static final String LIVE_NOTICE_CAPTION =
+            "简洁通知只显示连接状态；高级通知可编辑标题、正文和倒计时。胶囊按秒显示，正文变量按分钟显示，模式切换立即生效，模板改动点保存后应用。";
+    public static final String LIVE_NOTICE_ENABLE = "高级通知";
+    public static final String LIVE_NOTICE_ENABLE_CAPTION =
+            "开关立即切换简洁通知与高级通知；高级通知的标题、正文和倒计时在点保存后应用。";
+    public static final String LIVE_NOTICE_PREVIEW = "预览";
+    public static final String LIVE_NOTICE_PREVIEW_CAPTION =
+            "预览使用示例数据；保存后通知栏显示实时数据。";
+    public static final String LIVE_NOTICE_TEMPLATE = "模板";
+    public static final String LIVE_NOTICE_TITLE_LABEL = "标题模板";
+    public static final String LIVE_NOTICE_BODY_LABEL = "正文模板";
+    public static final String LIVE_NOTICE_VARIABLES = "变量";
+    public static final String LIVE_NOTICE_VARIABLE_HINT =
+            "点按变量插入到最近编辑的模板，长按可拖到标题或正文。";
+    public static final String LIVE_NOTICE_COUNTDOWN = "同步倒计时";
+    public static final String LIVE_NOTICE_COUNTDOWN_SUMMARY =
+            "右侧胶囊按秒显示，正文变量按分钟显示，也可隐藏。";
+    public static final String LIVE_NOTICE_MODE_CHIP = "右侧胶囊";
+    public static final String LIVE_NOTICE_MODE_INLINE = "正文变量（分钟）";
+    public static final String LIVE_NOTICE_MODE_HIDDEN = "隐藏";
+    public static final String LIVE_NOTICE_SAVE = "保存高级通知";
+    public static final String LIVE_NOTICE_SAVED = "高级通知已保存，常驻通知会立即更新。";
+    public static final String LIVE_NOTICE_SAVE_INTERRUPTED =
+            "通知设置保存中断，再试一次。";
+    public static final String LIVE_NOTICE_RESTORE = "恢复默认模板";
+    public static final String LIVE_NOTICE_RESTORED = "默认模板已填入，点保存后应用。";
+    public static final String LIVE_NOTICE_TITLE_TOO_LONG =
+            "标题模板最多 48 个字符，精简后再保存。";
+    public static final String LIVE_NOTICE_BODY_TOO_LONG =
+            "正文模板最多 160 个字符，精简后再保存。";
+    public static final String LIVE_NOTICE_UNKNOWN_TOKEN =
+            "变量名称只支持下方列出的九项，调整后再保存。";
     public static final String SETTINGS_PERMISSIONS = "应用权限";
     public static final String SETTINGS_PERMISSION_ROW = "权限与后台";
     public static final String SETTINGS_PERMISSION_SUMMARY = "附近设备、自启动与关联启动";

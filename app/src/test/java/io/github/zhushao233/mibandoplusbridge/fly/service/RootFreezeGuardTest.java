@@ -28,6 +28,8 @@ public final class RootFreezeGuardTest {
         assertTrue(script.contains("GUARD_FLAG='/data/no_backup/guard.enable'"));
         assertTrue(script.contains("GUARD_LOCK='/data/no_backup/guard.lock'"));
         assertTrue(script.contains("GUARD_LOG='/data/no_backup/guard.log'"));
+        assertTrue(script.contains("GUARD_STATE='/data/no_backup/band-state.json'"));
+        assertTrue(script.contains("*'\"registered\":true'*"));
         assertTrue(script.contains("IFS= read -r v"));
         assertTrue(script.contains("if [ \"$v\" = 1 ];"));
         assertTrue(script.contains("sleep 15;"));
@@ -173,6 +175,7 @@ public final class RootFreezeGuardTest {
             assertTrue(holderPid != null && !holderPid.isBlank());
             // A live pid, but not from this boot, so it cannot be the guard that wrote the lock.
             write(lock, holderPid + "\n" + "00000000-0000-0000-0000-000000000000\n");
+            write(new File(noBackup, RootFreezeGuard.STATE_FILE), "{\"registered\":true}");
             String script = exitAfterOnePass(
                     RootFreezeGuard.guardScript(10299, noBackup.getAbsolutePath()));
             Process proc = new ProcessBuilder("/bin/sh", "-c", script)
@@ -187,6 +190,22 @@ public final class RootFreezeGuardTest {
         } finally {
             holder.destroy();
         }
+    }
+
+    @Test public void guardDoesNotRestartAfterTheBandWasRemoved() throws Exception {
+        Assume.assumeTrue("requires a POSIX shell", new File("/bin/sh").canExecute());
+        File noBackup = folder.newFolder("no_backup");
+        assertTrue(new File(noBackup, RootFreezeGuard.ENABLE_FLAG).createNewFile());
+        write(new File(noBackup, RootFreezeGuard.STATE_FILE), "{\"registered\":false}");
+        String script = exitAfterOnePass(
+                RootFreezeGuard.guardScript(10299, noBackup.getAbsolutePath()));
+        Process proc = new ProcessBuilder("/bin/sh", "-c", script)
+                .redirectErrorStream(true)
+                .start();
+        assertEquals(0, proc.waitFor());
+        File log = new File(noBackup, RootFreezeGuard.LOG_FILE);
+        assertFalse("An unregistered bridge must not be restarted",
+                log.exists() && read(log).contains("start"));
     }
 
     /** The same script with every backoff turned into an exit, so a test needs one pass only. */

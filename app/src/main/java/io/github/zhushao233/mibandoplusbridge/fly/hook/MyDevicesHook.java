@@ -58,6 +58,7 @@ public final class MyDevicesHook {
         hookCardIcon(context, hostLoader);
         hookCardPicture(context, hostLoader);
         hookDeviceCardList(context, hostLoader);
+        hookQuickCards(context, hostLoader);
         if (!"com.heytap.mydevices".equals(process)) return;
         resetSpaceSession(context);
         Class<?> deviceApp = Class.forName("com.oplus.mydevices.domain.entities.config.DeviceApp", false, hostLoader);
@@ -197,9 +198,17 @@ public final class MyDevicesHook {
     }
 
     private static void resetSpaceSessionNow(Context context) {
+        boolean keepHealth = false;
+        try {
+            android.os.Bundle display = bandDisplay(context);
+            String health = display == null ? "" : cardId(text(display.getString("mac", "")));
+            keepHealth = !health.isEmpty() && Boolean.TRUE.equals(cardInSpaceDb(context, health));
+        } catch (Throwable ignored) {
+        }
         try {
             android.os.Bundle extras = new android.os.Bundle();
             extras.putLong("sinceMs", android.os.Process.getStartElapsedRealtime());
+            extras.putBoolean("keepHealth", keepHealth);
             android.os.Bundle result = context.getContentResolver().call(
                     DeviceCardProvider.URI, "spaceSessionReset", null, extras);
             boolean cleared = result != null && result.getBoolean("cleared");
@@ -208,6 +217,7 @@ public final class MyDevicesHook {
             HookRuntime.log("DEVICE_CARD_SESSION_RESET_UNAVAILABLE "
                     + failure.getClass().getSimpleName());
         }
+        if (keepHealth) reportHealthSpace(context, true);
     }
 
     private static void rememberAgent(Object instance) {
@@ -325,6 +335,123 @@ public final class MyDevicesHook {
         } catch (Throwable failure) {
             HookRuntime.log("DEVICE_CARD_LIST_REPORT_UNAVAILABLE "
                     + failure.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * The control-center card provider renders each card through {@code call(method, cardId, ...)}.
+     * Its card id is the same id stored in {@code device_cards.db}, so this is the earliest signal
+     * that Health's own card is really on screen. Renew the defer lease from it instead of waiting
+     * for the device-space home page to be opened.
+     */
+    private static void hookQuickCards(Context context, ClassLoader loader) {
+        Class<?> provider;
+        Method target;
+        try {
+            provider = Class.forName(
+                    "com.oplus.mydevices.quickapp.provider.DeviceQuickAppCardWidgetProvider",
+                    false, loader);
+            target = provider.getDeclaredMethod("call", String.class, String.class,
+                    android.os.Bundle.class);
+        } catch (Throwable missing) {
+            HookRuntime.log("DEVICE_CARD_QUICK_HOOK_UNAVAILABLE");
+            return;
+        }
+        XposedBridge.hookMethod(target, new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam param) {
+                if (param.args == null || param.args.length < 2) return;
+                String method = param.args[0] instanceof String text ? text : "";
+                String card = param.args[1] instanceof String text ? text : "";
+                if (card.isEmpty()) return;
+                android.os.Bundle display = bandDisplay(context);
+                if (display == null) return;
+                String health = cardId(text(display.getString("mac", "")));
+                if (health.isEmpty() || !health.equalsIgnoreCase(card)) return;
+                if ("com.oplus.mydevices.onCardDestroy".equals(method)) {
+                    reportHealthSpace(context, false);
+                } else if ("com.oplus.mydevices.onCardCreate".equals(method)
+                        || "com.oplus.mydevices.onCardShow".equals(method)
+                        || "com.oplus.mydevices.getCardData".equals(method)) {
+                    reportHealthSpace(context, true);
+                }
+            }
+        });
+        HookRuntime.log("DEVICE_CARD_QUICK_HOOK call");
+    }
+
+    private static volatile android.os.Bundle bandDisplayCache;
+    private static volatile long bandDisplayAtMs;
+    private static final long BAND_DISPLAY_TTL_MS = 30_000L;
+
+    private static android.os.Bundle bandDisplay(Context context) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        android.os.Bundle cached = bandDisplayCache;
+        if (cached != null && now >= bandDisplayAtMs
+                && now - bandDisplayAtMs < BAND_DISPLAY_TTL_MS) {
+            return cached;
+        }
+        try {
+            android.os.Bundle display = context.getContentResolver().call(
+                    DeviceCardProvider.URI, "bandDisplay", null, null);
+            if (display != null) {
+                bandDisplayCache = display;
+                bandDisplayAtMs = now;
+                return display;
+            }
+        } catch (Throwable ignored) {
+        }
+        return cached;
+    }
+
+    private static volatile Boolean lastHealthSpace;
+    private static volatile long lastHealthSpaceAtMs;
+    private static volatile long lastHealthDbCheckMs;
+
+    private static void reportHealthSpace(Context context, boolean present) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        Boolean before = lastHealthSpace;
+        if (before != null && before == present && now - lastHealthSpaceAtMs < 30_000L) return;
+        try {
+            android.os.Bundle extras = new android.os.Bundle();
+            extras.putBoolean("present", present);
+            context.getContentResolver().call(DeviceCardProvider.URI, "spaceHealthCard", null, extras);
+            lastHealthSpace = present;
+            lastHealthSpaceAtMs = now;
+            if (before == null || before != present) {
+                HookRuntime.log("DEVICE_CARD_HEALTH_SPACE present=" + present);
+            }
+        } catch (Throwable failure) {
+            HookRuntime.log("DEVICE_CARD_HEALTH_SPACE_UNAVAILABLE "
+                    + failure.getClass().getSimpleName());
+        }
+    }
+
+    /** Renews the defer lease from the card database so it does not expire between renders. */
+    private static void refreshHealthFromDb(Context context) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - lastHealthDbCheckMs < 60_000L) return;
+        lastHealthDbCheckMs = now;
+        android.os.Bundle display = bandDisplay(context);
+        if (display == null) return;
+        String health = cardId(text(display.getString("mac", "")));
+        if (health.isEmpty()) return;
+        Boolean present = cardInSpaceDb(context, health);
+        if (present != null) reportHealthSpace(context, present);
+    }
+
+    private static Boolean cardInSpaceDb(Context context, String cardId) {
+        if (cardId == null || cardId.isEmpty()) return Boolean.FALSE;
+        java.io.File file = context.getDatabasePath("device_cards.db");
+        if (!file.isFile()) return Boolean.FALSE;
+        try (android.database.sqlite.SQLiteDatabase db =
+                     android.database.sqlite.SQLiteDatabase.openDatabase(file.getPath(), null,
+                             android.database.sqlite.SQLiteDatabase.OPEN_READONLY);
+             android.database.Cursor cursor = db.query("devices", new String[]{"device_id"},
+                     "device_id=?", new String[]{cardId}, null, null, null)) {
+            return cursor != null && cursor.moveToFirst();
+        } catch (Throwable failure) {
+            HookRuntime.log("DEVICE_CARD_DB_UNAVAILABLE " + failure.getClass().getSimpleName());
+            return null;
         }
     }
 
@@ -772,6 +899,8 @@ public final class MyDevicesHook {
 
         void refresh() {
             if (active != this) return;
+            // Renew the Health-card lease before deciding whether to publish the bridge row.
+            refreshHealthFromDb(context);
             try (Cursor cursor = context.getContentResolver().query(DeviceCardProvider.URI,
                     new String[]{"device_id", "device_data"}, null, null, null)) {
                 if (cursor == null) {

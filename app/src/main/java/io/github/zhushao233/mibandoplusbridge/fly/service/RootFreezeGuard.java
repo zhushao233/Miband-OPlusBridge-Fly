@@ -35,6 +35,7 @@ public final class RootFreezeGuard {
     static final String ENABLE_FLAG = "guard.enable";
     static final String LOCK_FILE = "guard.lock";
     static final String LOG_FILE = "guard.log";
+    static final String STATE_FILE = "band-state.json";
     private static final String BRIDGE = "io.github.zhushao233.mibandoplusbridge.fly";
     private static final String SERVICE =
             "io.github.zhushao233.mibandoplusbridge.fly.service.BandLiveService";
@@ -71,7 +72,9 @@ public final class RootFreezeGuard {
         String flag = dir + "/" + ENABLE_FLAG;
         String lock = dir + "/" + LOCK_FILE;
         String log = dir + "/" + LOG_FILE;
-        return "GUARD_FLAG='" + flag + "'; GUARD_LOCK='" + lock + "'; GUARD_LOG='" + log + "'; "
+        String state = dir + "/" + STATE_FILE;
+        return "GUARD_FLAG='" + flag + "'; GUARD_LOCK='" + lock + "'; "
+                + "GUARD_LOG='" + log + "'; GUARD_STATE='" + state + "'; "
                 + "GUARD_UID=" + uid + "; "
                 // A pid alone is not a guard: after a reboot the lock still holds the pid the shell
                 // had in the previous boot, and pids restart from low numbers, so kill -0 would find
@@ -88,6 +91,11 @@ public final class RootFreezeGuard {
                 + "echo $$ > \"$GUARD_LOCK\"; echo \"$GUARD_BOOT\" >> \"$GUARD_LOCK\"; "
                 + "GUARD_FAIL=0; "
                 + "while [ -f \"$GUARD_FLAG\" ]; do "
+                + "GUARD_REGISTERED=0; GUARD_LINE=; "
+                + "if [ -f \"$GUARD_STATE\" ]; then "
+                + "IFS= read -r GUARD_LINE 2>/dev/null < \"$GUARD_STATE\"; "
+                + "case \"$GUARD_LINE\" in *'\"registered\":true'*) GUARD_REGISTERED=1;; esac; "
+                + "fi; "
                 + "set -- /sys/fs/cgroup/apps/uid_$GUARD_UID/pid_*/cgroup.freeze; "
                 + "GUARD_ALIVE=0; "
                 + "for f in \"$@\"; do "
@@ -99,6 +107,7 @@ public final class RootFreezeGuard {
                 + "echo 0 2>/dev/null > \"$f\" && echo \"thaw ${p##*/}\" >> \"$GUARD_LOG\"; "
                 + "fi; done; "
                 + "if [ \"$GUARD_ALIVE\" = 0 ]; then "
+                + "if [ \"$GUARD_REGISTERED\" = 1 ]; then "
                 + "echo start >> \"$GUARD_LOG\"; "
                 + "if am start-foreground-service --user 0 -n " + BRIDGE + "/" + SERVICE
                 + " >/dev/null 2>&1; then "
@@ -109,6 +118,7 @@ public final class RootFreezeGuard {
                 + "echo start-failed >> \"$GUARD_LOG\"; "
                 + "case $GUARD_FAIL in 0) GUARD_FAIL=1;; 1) GUARD_FAIL=2;; "
                 + "2) GUARD_FAIL=3;; *) GUARD_FAIL=4;; esac; fi; "
+                + "else GUARD_FAIL=0; fi; "
                 + "else GUARD_FAIL=0; fi; "
                 + "case $GUARD_FAIL in "
                 + "0) sleep " + POLL_SECONDS + ";; "

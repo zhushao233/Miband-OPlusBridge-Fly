@@ -47,7 +47,9 @@
         android:enableOnBackInvokedCallback="true"
         android:forceQueryable="true"
         android:supportsRtl="true" android:usesCleartextTraffic="false">
-        <activity android:name=".MainActivity" android:exported="true">
+        <activity android:name=".MainActivity" android:exported="true"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.OplusBand.Launch">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -79,6 +81,7 @@
         <activity android:name=".LabActivity" android:exported="false" />
 
         <activity android:name=".WeatherActivity" android:exported="false" />
+        <activity android:name=".SecondaryActivity" android:exported="false" />
         <activity android:name=".integration.BandDetailsActivity" android:exported="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar">
             <intent-filter>

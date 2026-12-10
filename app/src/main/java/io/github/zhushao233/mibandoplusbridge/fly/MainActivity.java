@@ -22,11 +22,15 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.UserManager;
 import android.provider.Settings;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -53,6 +57,8 @@ import io.github.zhushao233.mibandoplusbridge.fly.integration.CredentialProvider
 import io.github.zhushao233.mibandoplusbridge.fly.integration.DeviceCardProvider;
 import io.github.zhushao233.mibandoplusbridge.fly.integration.HealthQueueProvider;
 import io.github.zhushao233.mibandoplusbridge.fly.notify.BandNotificationListener;
+import io.github.zhushao233.mibandoplusbridge.fly.notify.LiveNotificationSettings;
+import io.github.zhushao233.mibandoplusbridge.fly.notify.LiveNoticeTemplate;
 import io.github.zhushao233.mibandoplusbridge.fly.notify.SleepMusic;
 import io.github.zhushao233.mibandoplusbridge.fly.notify.SleepProtectionSchedule;
 import io.github.zhushao233.mibandoplusbridge.fly.protocol.SppDiagnosticClient;
@@ -107,6 +113,7 @@ public final class MainActivity extends AppCompatActivity {
     private BridgeScreen debugPage;
     private BridgeScreen permissionsPage;
     private BridgeScreen appearancePage;
+    private BridgeScreen notificationPage;
     private BridgeScreen sleepProtectionPage;
     private BridgeScreen voiceAssistantPage;
     private BridgeScreen aboutPage;
@@ -157,6 +164,18 @@ public final class MainActivity extends AppCompatActivity {
     private AppCompatEditText sleepEndInput;
     private TextView sleepProtectionInputHint;
     private boolean syncingSleepInputs;
+    private MiuixBasicView notificationRow;
+    private BridgeScreen.ToggleRow liveNoticeEnabled;
+    private AppCompatEditText liveNoticeTitleInput;
+    private AppCompatEditText liveNoticeBodyInput;
+    private AppCompatEditText liveNoticeEditTarget;
+    private CouiMenuRowView liveNoticeCountdownRow;
+    private String liveNoticeCountdownValue = LiveNoticeTemplate.CountdownMode.CHIP.stored();
+    private TextView liveNoticeHint;
+    private TextView liveNoticePreviewTitle;
+    private TextView liveNoticePreviewLine;
+    private TextView liveNoticePreviewChip;
+    private boolean loadingLiveNoticeControls;
     private MiuixBasicView voiceAssistantRow;
     private BridgeScreen.ToggleRow voiceAssistantEnabled;
     private BridgeScreen.ToggleRow voiceAssistantCaptureRaw;
@@ -206,6 +225,7 @@ public final class MainActivity extends AppCompatActivity {
     private boolean pendingGpsRelayEnable;
     private boolean pendingHealthConnectEnable;
     private boolean betaExpiryShown;
+    private String appliedFont;
 
     static boolean openProfileAfterRestore(Change change, boolean restored) {
         return restored && change == Change.RESTORE;
@@ -252,6 +272,10 @@ public final class MainActivity extends AppCompatActivity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        continueCreate(state);
+    }
+
+    private void continueCreate(Bundle state) {
         betaExpiryShown = BetaExpiryUi.block(this);
         if (betaExpiryShown) return;
         if (OnboardingState.shouldShow(this)) {
@@ -266,28 +290,13 @@ public final class MainActivity extends AppCompatActivity {
         toolsPage = screen.page(true);
         settingsPage = screen.page(true);
         setupPage = screen.page();
-        bindingPage = screen.page();
-        debugPage = screen.page();
-        permissionsPage = screen.page();
-        appearancePage = screen.page();
-        sleepProtectionPage = screen.page();
-        voiceAssistantPage = screen.page();
-        aboutPage = screen.page();
-        donationPage = screen.page();
 
         buildDeviceTab();
         buildToolsTab();
         buildSettingsTab();
         buildSetupPage();
-        buildBindingPage();
-        buildDebugPage();
-        buildPermissionsPage();
-        buildAppearancePage();
-        buildSleepProtectionPage();
-        buildVoiceAssistantPage();
-        buildAboutPage();
-        buildDonationPage();
         UiFont.applyAll(getWindow().getDecorView());
+        appliedFont = UiStyle.font(this);
 
         if (state != null) {
             int restored = state.getInt("currentTab", R.id.tab_device);
@@ -710,9 +719,9 @@ public final class MainActivity extends AppCompatActivity {
         weather.setSummary("位置天气、城市关联");
         weather.setIcon(rowIcon(R.drawable.ic_weather));
 
-        toolsPage.heading("运动与定位");
-        LinearLayout workout = toolsPage.card();
-        gpsRelayRow = toolsPage.switchRow(workout, "GPS 中继",
+        toolsPage.heading("桥接兼容修复");
+        LinearLayout compatibility = toolsPage.card();
+        gpsRelayRow = toolsPage.switchRow(compatibility, "GPS 中继",
                 "手环进入运动就绪页后把手机定位发送给手环，恢复 GNSS、实时配速和距离。");
         gpsRelayRow.setChecked(BandLiveService.gpsRelayEnabled(this)
                 && hasPreciseLocation());
@@ -734,13 +743,8 @@ public final class MainActivity extends AppCompatActivity {
             return true;
         });
 
-        toolsPage.heading("语音与智能");
-        LinearLayout voiceShortcut = toolsPage.card();
-        voiceAssistantRow = toolsPage.navRow(voiceShortcut, "语音助手", () -> {
-            loadVoiceAssistantControls();
-            refreshVoiceHistory();
-            showSecondaryPage(voiceAssistantPage, "语音助手", this::refreshTools);
-        });
+        voiceAssistantRow = toolsPage.navRow(compatibility, "语音助手",
+                () -> startActivity(SecondaryActivity.intent(this, SecondaryActivity.PAGE_VOICE)));
         voiceAssistantRow.setSummary("手环小爱语音转自定义大模型");
         voiceAssistantRow.setIcon(rowIcon(R.drawable.ic_voice_assistant));
 
@@ -875,48 +879,46 @@ public final class MainActivity extends AppCompatActivity {
     // ---- settings tab ----
 
     private void buildSettingsTab() {
-        settingsPage.heading(Copy.SETTINGS_APPEARANCE);
-        LinearLayout appearance = settingsPage.card();
-        appearanceRow = settingsPage.navRow(appearance, Copy.SETTINGS_THEME,
-                () -> showSecondaryPage(appearancePage, Copy.SETTINGS_THEME, this::refreshSettingsRows));
+        settingsPage.heading(Copy.SETTINGS_NOTIFICATION_APPEARANCE);
+        LinearLayout personalization = settingsPage.cardCompact();
+        appearanceRow = settingsPage.navRow(personalization, Copy.SETTINGS_THEME,
+                () -> startActivity(SecondaryActivity.intent(this, SecondaryActivity.PAGE_APPEARANCE)));
         appearanceRow.setIcon(rowIcon(R.drawable.ic_appearance));
         appearanceRow.setSummary(Copy.SETTINGS_THEME_SUMMARY);
+        notificationRow = settingsPage.navRow(personalization, Copy.SETTINGS_NOTIFICATION_ROW,
+                () -> startActivity(SecondaryActivity.intent(this, SecondaryActivity.PAGE_NOTIFICATION)));
+        notificationRow.setIcon(rowIcon(R.drawable.ic_notification));
 
         settingsPage.heading(Copy.SETTINGS_SLEEP_SYNC);
-        LinearLayout sleepProtection = settingsPage.card();
-        sleepProtectionRow = settingsPage.navRow(sleepProtection, Copy.SLEEP_PROTECTION, () -> {
-            refreshSleepProtectionControls(SleepProtectionSchedule.load(this));
-            showSecondaryPage(sleepProtectionPage, Copy.SLEEP_PROTECTION, this::refreshSettingsRows);
-        });
+        LinearLayout sleepProtection = settingsPage.cardCompact();
+        sleepProtectionRow = settingsPage.navRow(sleepProtection, Copy.SLEEP_PROTECTION,
+                () -> startActivity(SecondaryActivity.intent(this, SecondaryActivity.PAGE_SLEEP)));
         sleepProtectionRow.setIcon(rowIcon(R.drawable.ic_sleep));
 
         settingsPage.heading(Copy.SETTINGS_PERMISSIONS);
-        LinearLayout permissions = settingsPage.card();
-        permissionRow = settingsPage.navRow(permissions, Copy.SETTINGS_PERMISSION_ROW, () -> {
-            refreshPermissionRows();
-            showSecondaryPage(permissionsPage, Copy.SETTINGS_PERMISSION_ROW, this::refreshPermissionRows);
-        });
+        LinearLayout permissions = settingsPage.cardCompact();
+        permissionRow = settingsPage.navRow(permissions, Copy.SETTINGS_PERMISSION_ROW,
+                () -> startActivity(SecondaryActivity.intent(this, SecondaryActivity.PAGE_PERMISSIONS)));
         permissionRow.setSummary(Copy.SETTINGS_PERMISSION_SUMMARY);
         permissionRow.setIcon(rowIcon(R.drawable.ic_permissions));
 
         settingsPage.heading(Copy.SETTINGS_ADVANCED);
-        LinearLayout advanced = settingsPage.card();
+        LinearLayout advanced = settingsPage.cardCompact();
         MiuixBasicView binding = settingsPage.navRow(advanced, Copy.SETTINGS_BINDING, () -> {
-            refreshBindingStatus();
-            refreshBonded();
-            showSecondaryPage(bindingPage, Copy.SETTINGS_BINDING, this::refreshDevice);
+            Intent intent = SecondaryActivity.intent(this, SecondaryActivity.PAGE_BINDING);
+            String address = getIntent().getStringExtra("deviceAddress");
+            if (address != null) intent.putExtra("deviceAddress", address);
+            startActivity(intent);
         });
         binding.setSummary(Copy.SETTINGS_BINDING_SUMMARY);
         binding.setIcon(rowIcon(R.drawable.ic_band_top_view));
-        MiuixBasicView debug = settingsPage.navRow(advanced, Copy.SETTINGS_DEBUG, () -> {
-            refreshDebugStatus();
-            showSecondaryPage(debugPage, Copy.SETTINGS_DEBUG, this::refreshDevice);
-        });
+        MiuixBasicView debug = settingsPage.navRow(advanced, Copy.SETTINGS_DEBUG,
+                () -> startActivity(SecondaryActivity.intent(this, SecondaryActivity.PAGE_DEBUG)));
         debug.setSummary(Copy.SETTINGS_DEBUG_SUMMARY);
         debug.setIcon(rowIcon(R.drawable.ic_debug));
 
         settingsPage.heading(Copy.SETTINGS_HELP);
-        LinearLayout about = settingsPage.card();
+        LinearLayout about = settingsPage.cardCompact();
         MiuixBasicView guide = settingsPage.navRow(about, Copy.SETTINGS_GUIDE, this::openGuide);
         guide.setSummary(Copy.SETTINGS_GUIDE_SUMMARY);
         MiuixBasicView onboarding = settingsPage.navRow(about,
@@ -924,7 +926,7 @@ public final class MainActivity extends AppCompatActivity {
         onboarding.setSummary(Copy.SETTINGS_ONBOARDING_SUMMARY);
         onboarding.setIcon(rowIcon(R.drawable.ic_startup));
         MiuixBasicView aboutEntry = settingsPage.navRow(about, Copy.SETTINGS_ABOUT,
-                () -> showSecondaryPage(aboutPage, Copy.SETTINGS_ABOUT, null));
+                () -> startActivity(SecondaryActivity.intent(this, SecondaryActivity.PAGE_ABOUT)));
         aboutEntry.setSummary(Copy.VERSION_PREFIX + BuildConfig.VERSION_NAME);
         aboutEntry.setIcon(ContextCompat.getDrawable(this, R.mipmap.ic_launcher));
         refreshSettingsRows();
@@ -934,6 +936,9 @@ public final class MainActivity extends AppCompatActivity {
         if (appearanceRow == null) return;
         if (screen != null) screen.notifyContentChanged();
         appearanceRow.setSummary(Copy.SETTINGS_THEME_SUMMARY);
+        if (notificationRow != null) {
+            notificationRow.setSummary(liveNoticeSummary(LiveNotificationSettings.load(this)));
+        }
         if (sleepProtectionRow != null) {
             sleepProtectionRow.setSummary(Copy.sleepProtectionSummary(
                     SleepProtectionSchedule.load(this)));
@@ -991,7 +996,8 @@ public final class MainActivity extends AppCompatActivity {
         if (changingOwnership || probingRoot) return;
         switch (readProgress().current()) {
             case ROOT -> requestRoot();
-            case IMPORT -> startBindingImport();
+            case IMPORT -> startActivity(
+                    SecondaryActivity.intent(this, SecondaryActivity.PAGE_BINDING));
             case PROFILE -> startProfileCapture();
             case ADD -> requestNative(Change.ADD);
             case DONE -> requestNative(Change.RECONNECT);
@@ -1216,6 +1222,272 @@ public final class MainActivity extends AppCompatActivity {
         fontParams.rightMargin = dp(8);
         font.addView(fontRow, fontParams);
         appearancePage.caption(font, Copy.FONT_APPLIED);
+    }
+
+    // ---- live notification page ----
+
+    private void buildNotificationPage() {
+        LinearLayout intro = notificationPage.noticeCard(Tone.NEUTRAL);
+        notificationPage.title(intro, Copy.LIVE_NOTICE_TITLE);
+        notificationPage.bodyText(intro, Copy.LIVE_NOTICE_CAPTION);
+
+        LinearLayout controls = notificationPage.card();
+        liveNoticeEnabled = notificationPage.switchRow(controls, Copy.LIVE_NOTICE_ENABLE,
+                Copy.LIVE_NOTICE_ENABLE_CAPTION);
+        liveNoticeEnabled.setOnStateChangeListener(checked -> {
+            if (loadingLiveNoticeControls) return true;
+            updateLiveNoticeEditorState();
+            refreshLiveNoticePreview();
+            return true;
+        });
+
+        notificationPage.heading(Copy.LIVE_NOTICE_PREVIEW);
+        LinearLayout preview = notificationPage.card();
+        View previewBody = getLayoutInflater().inflate(R.layout.notice_band_live, preview, false);
+        liveNoticePreviewTitle = previewBody.findViewById(R.id.notice_title);
+        liveNoticePreviewLine = previewBody.findViewById(R.id.notice_line);
+        liveNoticePreviewChip = previewBody.findViewById(R.id.notice_countdown);
+        addWithMargins(preview, previewBody, 16, 14, 16, 6);
+        notificationPage.caption(preview, Copy.LIVE_NOTICE_PREVIEW_CAPTION);
+
+        LinearLayout templates = notificationPage.card();
+        notificationPage.title(templates, Copy.LIVE_NOTICE_TEMPLATE);
+        liveNoticeTitleInput = configInput(LiveNoticeTemplate.DEFAULT_TITLE, InputType.TYPE_CLASS_TEXT);
+        liveNoticeBodyInput = configInput(LiveNoticeTemplate.DEFAULT_BODY, InputType.TYPE_CLASS_TEXT);
+        addConfigField(templates, Copy.LIVE_NOTICE_TITLE_LABEL, liveNoticeTitleInput);
+        addConfigField(templates, Copy.LIVE_NOTICE_BODY_LABEL, liveNoticeBodyInput);
+        liveNoticeTitleInput.setOnFocusChangeListener((view, focused) -> {
+            if (focused) liveNoticeEditTarget = liveNoticeTitleInput;
+        });
+        liveNoticeBodyInput.setOnFocusChangeListener((view, focused) -> {
+            if (focused) liveNoticeEditTarget = liveNoticeBodyInput;
+        });
+        TextWatcher watcher = new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable text) {
+                if (!loadingLiveNoticeControls) refreshLiveNoticePreview();
+            }
+        };
+        liveNoticeTitleInput.addTextChangedListener(watcher);
+        liveNoticeBodyInput.addTextChangedListener(watcher);
+
+        notificationPage.overline(templates, Copy.LIVE_NOTICE_VARIABLES);
+        notificationPage.caption(templates, Copy.LIVE_NOTICE_VARIABLE_HINT);
+        HorizontalScrollView scroller = new HorizontalScrollView(this);
+        scroller.setHorizontalScrollBarEnabled(false);
+        LinearLayout variables = new LinearLayout(this);
+        variables.setOrientation(LinearLayout.HORIZONTAL);
+        for (String token : new String[]{LiveNoticeTemplate.DEVICE, LiveNoticeTemplate.STATE,
+                LiveNoticeTemplate.STEPS, LiveNoticeTemplate.HEART_RATE,
+                LiveNoticeTemplate.BATTERY,
+                LiveNoticeTemplate.COUNTDOWN, LiveNoticeTemplate.LAST_SYNC}) {
+            TextView chip = variableChip(token);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
+            params.rightMargin = dp(8);
+            variables.addView(chip, params);
+        }
+        scroller.addView(variables, new HorizontalScrollView.LayoutParams(-2, -2));
+        addWithMargins(templates, scroller, 16, 2, 16, 10);
+
+        liveNoticeCountdownRow = new CouiMenuRowView(this);
+        liveNoticeCountdownRow.setTitle(Copy.LIVE_NOTICE_COUNTDOWN);
+        liveNoticeCountdownRow.setSummary(Copy.LIVE_NOTICE_COUNTDOWN_SUMMARY);
+        liveNoticeCountdownRow.setItems(
+                new String[]{LiveNoticeTemplate.CountdownMode.CHIP.stored(),
+                        LiveNoticeTemplate.CountdownMode.INLINE.stored(),
+                        LiveNoticeTemplate.CountdownMode.HIDDEN.stored()},
+                new String[]{Copy.LIVE_NOTICE_MODE_CHIP, Copy.LIVE_NOTICE_MODE_INLINE,
+                        Copy.LIVE_NOTICE_MODE_HIDDEN});
+        liveNoticeCountdownRow.setContourGlowEnabled(UiStyle.contourGlow(this));
+        liveNoticeCountdownRow.setOnValueSelectedListener(value -> {
+            if (liveNoticeEnabled == null || !liveNoticeEnabled.isChecked()) return false;
+            liveNoticeCountdownValue = value;
+            if (!loadingLiveNoticeControls) refreshLiveNoticePreview();
+            return true;
+        });
+        LinearLayout.LayoutParams countdownParams = new LinearLayout.LayoutParams(-1, -2);
+        countdownParams.leftMargin = dp(8);
+        countdownParams.rightMargin = dp(8);
+        templates.addView(liveNoticeCountdownRow, countdownParams);
+
+        liveNoticeHint = notificationPage.caption(templates, "");
+        notificationPage.filled(templates, Copy.LIVE_NOTICE_SAVE, this::saveLiveNoticeSettings);
+        notificationPage.outlined(templates, Copy.LIVE_NOTICE_RESTORE,
+                this::restoreDefaultLiveNoticeTemplate);
+        notificationPage.caption(templates,
+                "模板支持变量混排；变量暂无数据时会自动隐藏，留空的部分会一并整理。");
+
+        loadLiveNoticeControls();
+    }
+
+    private TextView variableChip(String token) {
+        TextView chip = text(13, R.color.accent, true);
+        chip.setText(token);
+        chip.setGravity(Gravity.CENTER);
+        chip.setPadding(dp(12), dp(8), dp(12), dp(8));
+        chip.setBackground(BridgeScreen.roundedRect(
+                color(R.color.accent_soft), dp(999), 0, 0));
+        chip.setClickable(true);
+        chip.setOnClickListener(view -> insertLiveNoticeVariable(token));
+        return chip;
+    }
+
+    private void insertLiveNoticeVariable(String token) {
+        if (liveNoticeTitleInput == null || liveNoticeBodyInput == null) return;
+        AppCompatEditText target = liveNoticeEditTarget == null
+                ? liveNoticeTitleInput : liveNoticeEditTarget;
+        if (!target.isEnabled()) return;
+        Editable editable = target.getText();
+        if (editable == null) editable = target.getEditableText();
+        int start = Math.max(0, Math.min(target.getSelectionStart(), editable.length()));
+        int end = Math.max(start, Math.min(target.getSelectionEnd(), editable.length()));
+        int limit = target == liveNoticeTitleInput
+                ? LiveNoticeTemplate.TITLE_LIMIT : LiveNoticeTemplate.BODY_LIMIT;
+        int left = Character.codePointCount(editable, 0, editable.length())
+                - Character.codePointCount(editable, start, end);
+        if (left + token.codePointCount(0, token.length()) > limit) return;
+        editable.replace(start, end, token);
+        target.setSelection(start + token.length());
+        refreshLiveNoticePreview();
+    }
+
+    private void loadLiveNoticeControls() {
+        if (liveNoticeTitleInput == null || liveNoticeBodyInput == null
+                || liveNoticeCountdownRow == null || liveNoticeEnabled == null) return;
+        LiveNotificationSettings.Snapshot settings = LiveNotificationSettings.load(this);
+        loadingLiveNoticeControls = true;
+        liveNoticeEnabled.setChecked(settings.enabled());
+        liveNoticeTitleInput.setText(settings.titleTemplate());
+        liveNoticeBodyInput.setText(settings.bodyTemplate());
+        liveNoticeCountdownValue = settings.countdownMode().stored();
+        liveNoticeCountdownRow.setSelectedValue(settings.countdownMode().stored());
+        loadingLiveNoticeControls = false;
+        liveNoticeEditTarget = liveNoticeTitleInput;
+        updateLiveNoticeEditorState();
+        refreshLiveNoticePreview();
+    }
+
+    private void updateLiveNoticeEditorState() {
+        boolean enabled = liveNoticeEnabled != null && liveNoticeEnabled.isChecked();
+        if (liveNoticeTitleInput != null) liveNoticeTitleInput.setEnabled(enabled);
+        if (liveNoticeBodyInput != null) liveNoticeBodyInput.setEnabled(enabled);
+        if (liveNoticeCountdownRow != null) liveNoticeCountdownRow.setEnabled(enabled);
+        if (liveNoticeTitleInput != null) liveNoticeTitleInput.setAlpha(enabled ? 1f : 0.55f);
+        if (liveNoticeBodyInput != null) liveNoticeBodyInput.setAlpha(enabled ? 1f : 0.55f);
+        if (liveNoticeCountdownRow != null) liveNoticeCountdownRow.setAlpha(enabled ? 1f : 0.55f);
+    }
+
+    private void refreshLiveNoticePreview() {
+        if (liveNoticePreviewTitle == null || liveNoticePreviewLine == null
+                || liveNoticePreviewChip == null) return;
+        String title = liveNoticeTitleInput == null || liveNoticeTitleInput.getText() == null
+                ? LiveNoticeTemplate.DEFAULT_TITLE
+                : liveNoticeTitleInput.getText().toString();
+        String body = liveNoticeBodyInput == null || liveNoticeBodyInput.getText() == null
+                ? LiveNoticeTemplate.DEFAULT_BODY
+                : liveNoticeBodyInput.getText().toString();
+        boolean enabled = liveNoticeEnabled != null && liveNoticeEnabled.isChecked();
+        LiveNoticeTemplate.CountdownMode mode = liveNoticeCountdownMode();
+        LiveNoticeTemplate.Snapshot sample = new LiveNoticeTemplate.Snapshot(
+                "已连接", "小米手环9 NFC", 12345L, 82, 72, sampleLastSyncMs(), "12:05");
+        LiveNoticeTemplate.Rendered rendered = enabled
+                ? LiveNoticeTemplate.render(title, body, mode, sample,
+                        java.time.ZoneId.systemDefault(), System.currentTimeMillis())
+                : LiveNoticeTemplate.simple(sample.status());
+        liveNoticePreviewTitle.setText(rendered.title());
+        liveNoticePreviewLine.setText(rendered.body());
+        liveNoticePreviewLine.setVisibility(rendered.body().isEmpty() ? View.GONE : View.VISIBLE);
+        String chip = rendered.chip();
+        if (liveNoticePreviewChip instanceof android.widget.Chronometer chronometer) {
+            chronometer.stop();
+            if (chip.isEmpty()) {
+                chronometer.setVisibility(View.GONE);
+            } else {
+                chronometer.setCountDown(true);
+                chronometer.setBase(android.os.SystemClock.elapsedRealtime() + 12 * 60_000L + 5_000L);
+                chronometer.start();
+                chronometer.setVisibility(View.VISIBLE);
+            }
+        } else {
+            liveNoticePreviewChip.setText(chip);
+            liveNoticePreviewChip.setVisibility(chip.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+    }
+
+    private long sampleLastSyncMs() {
+        return java.time.ZonedDateTime.of(java.time.LocalDate.now(), java.time.LocalTime.of(8, 30),
+                        java.time.ZoneId.systemDefault())
+                .toInstant().toEpochMilli();
+    }
+
+    private LiveNoticeTemplate.CountdownMode liveNoticeCountdownMode() {
+        return LiveNoticeTemplate.CountdownMode.fromStored(liveNoticeCountdownValue);
+    }
+
+    private void saveLiveNoticeSettings() {
+        if (liveNoticeTitleInput == null || liveNoticeBodyInput == null
+                || liveNoticeCountdownRow == null || liveNoticeEnabled == null) return;
+        String title = io.github.zhushao233.mibandoplusbridge.fly.notify.NotificationRelay
+                .sanitize(liveNoticeTitleInput.getText());
+        String body = io.github.zhushao233.mibandoplusbridge.fly.notify.NotificationRelay
+                .sanitize(liveNoticeBodyInput.getText());
+        boolean enabled = liveNoticeEnabled.isChecked();
+        if (enabled) {
+            LiveNoticeTemplate.Validation validation = LiveNoticeTemplate.validate(title, body);
+            if (!validation.ok()) {
+                setLiveNoticeHint(liveNoticeValidationCopy(validation), true);
+                return;
+            }
+        }
+        LiveNotificationSettings.Snapshot settings = new LiveNotificationSettings.Snapshot(
+                enabled, title, body, liveNoticeCountdownMode());
+        if (!LiveNotificationSettings.save(this, settings)) {
+            setLiveNoticeHint(Copy.LIVE_NOTICE_SAVE_INTERRUPTED, true);
+            return;
+        }
+        setLiveNoticeHint(Copy.LIVE_NOTICE_SAVED, false);
+        refreshLiveNoticePreview();
+        refreshSettingsRows();
+        BandLiveService.refreshLiveNotice(this);
+        Toast.makeText(this, Copy.LIVE_NOTICE_SAVED, Toast.LENGTH_SHORT).show();
+    }
+
+    private String liveNoticeValidationCopy(LiveNoticeTemplate.Validation validation) {
+        return switch (validation.problem()) {
+            case TITLE_TOO_LONG -> Copy.LIVE_NOTICE_TITLE_TOO_LONG;
+            case BODY_TOO_LONG -> Copy.LIVE_NOTICE_BODY_TOO_LONG;
+            case UNKNOWN_TOKEN -> Copy.LIVE_NOTICE_UNKNOWN_TOKEN;
+            case NONE -> "";
+        };
+    }
+
+    private void setLiveNoticeHint(String message, boolean attention) {
+        if (liveNoticeHint == null) return;
+        liveNoticeHint.setText(message);
+        notificationPage.setTone(liveNoticeHint, attention ? Tone.ATTENTION : Tone.ACTIVE);
+    }
+
+    private void restoreDefaultLiveNoticeTemplate() {
+        if (liveNoticeTitleInput == null || liveNoticeBodyInput == null
+                || liveNoticeCountdownRow == null) return;
+        loadingLiveNoticeControls = true;
+        liveNoticeTitleInput.setText(LiveNoticeTemplate.DEFAULT_TITLE);
+        liveNoticeBodyInput.setText(LiveNoticeTemplate.DEFAULT_BODY);
+        liveNoticeCountdownValue = LiveNoticeTemplate.CountdownMode.CHIP.stored();
+        liveNoticeCountdownRow.setSelectedValue(LiveNoticeTemplate.CountdownMode.CHIP.stored());
+        loadingLiveNoticeControls = false;
+        setLiveNoticeHint(Copy.LIVE_NOTICE_RESTORED, false);
+        refreshLiveNoticePreview();
+    }
+
+    private static String liveNoticeSummary(LiveNotificationSettings.Snapshot settings) {
+        if (!settings.enabled()) return Copy.SETTINGS_NOTIFICATION_SIMPLE;
+        return switch (settings.countdownMode()) {
+            case CHIP -> Copy.SETTINGS_NOTIFICATION_CHIP;
+            case INLINE -> Copy.SETTINGS_NOTIFICATION_INLINE;
+            case HIDDEN -> Copy.SETTINGS_NOTIFICATION_HIDDEN;
+        };
     }
 
     // ---- sleep protection page ----
@@ -1867,10 +2139,24 @@ public final class MainActivity extends AppCompatActivity {
 
     @Override protected void onResume() {
         super.onResume();
+        refreshResumed();
+    }
+
+    private void refreshResumed() {
         if (betaExpiryShown) return;
         if (BetaExpiryUi.block(this)) {
             betaExpiryShown = true;
             return;
+        }
+        String font = UiStyle.font(this);
+        if (!font.equals(appliedFont)) {
+            appliedFont = font;
+            recreate();
+            return;
+        }
+        if (screen != null) {
+            screen.setContourGlowEnabled(UiStyle.contourGlow(this));
+            screen.setSyncActionVisible(UiStyle.syncActionVisible(this));
         }
         BandLiveService.refreshGpsRelayForeground(this);
         refreshNotices();

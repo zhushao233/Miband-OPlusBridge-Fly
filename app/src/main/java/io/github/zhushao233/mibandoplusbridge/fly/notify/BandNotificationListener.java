@@ -142,6 +142,7 @@ public final class BandNotificationListener extends NotificationListenerService 
     }
 
     private void wakeLive() {
+        if (!BandLiveService.mayWake(this)) return;
         try {
             BandLiveService.start(this);
         } catch (RuntimeException failure) {
@@ -162,6 +163,7 @@ public final class BandNotificationListener extends NotificationListenerService 
 
     /** The root channel starts the service as uid 0, which the background-start policy does not gate. */
     private void forceStart() {
+        if (!BandLiveService.mayWake(this)) return;
         if (lastForceAt != 0 && System.currentTimeMillis() - lastForceAt < FORCE_GAP_MS) return;
         lastForceAt = System.currentTimeMillis();
         SessionLog.line(this, "NOTIFY_WAKE root");

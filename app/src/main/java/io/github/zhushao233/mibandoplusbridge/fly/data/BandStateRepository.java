@@ -73,6 +73,54 @@ public final class BandStateRepository {
         }
     }
 
+    /** Latest stored heart rate, or -1 until one has arrived. */
+    public int heartRate() {
+        synchronized (STATE_LOCK) {
+            if (!isUnlocked()) return -1;
+            return state().getInt("heartRate", -1);
+        }
+    }
+
+    /** Time of the latest heart-rate sample, or 0 when none has arrived. */
+    public long heartRateAtMs() {
+        synchronized (STATE_LOCK) {
+            if (!isUnlocked()) return 0;
+            return state().getLong("heartRateAtMs", 0);
+        }
+    }
+
+    /** Most recent main sleep session in minutes, or -1 when none arrived in the last 36 hours. */
+    public int sleepMinutes() {
+        synchronized (STATE_LOCK) {
+            if (!isUnlocked()) return -1;
+            LocalPrefs state = state();
+            long at = state.getLong("sleepAtMs", 0);
+            if (at <= 0 || System.currentTimeMillis() - at > 36L * 3_600_000L) return -1;
+            int minutes = state.getInt("sleepMinutes", -1);
+            return minutes > 0 && minutes <= 24 * 60 ? minutes : -1;
+        }
+    }
+
+    /** Latest stress score from the last 24 hours, or -1 when no reading is available. */
+    public int stress() {
+        synchronized (STATE_LOCK) {
+            if (!isUnlocked()) return -1;
+            LocalPrefs state = state();
+            long at = state.getLong("stressAtMs", 0);
+            if (at <= 0 || System.currentTimeMillis() - at > 24L * 3_600_000L) return -1;
+            int value = state.getInt("stress", -1);
+            return value > 0 && value <= 100 ? value : -1;
+        }
+    }
+
+    /** Time of the last completed history round, or 0 when none has completed. */
+    public long lastSyncAtMs() {
+        synchronized (STATE_LOCK) {
+            if (!isUnlocked()) return 0;
+            return state().getLong("lastSyncAtMs", 0);
+        }
+    }
+
     public boolean isRegistered() {
         synchronized (STATE_LOCK) {
             // Credential-encrypted preferences and binding decryption wait until the user is unlocked.
@@ -334,6 +382,31 @@ public final class BandStateRepository {
             context.getContentResolver().notifyChange(DeviceCardProvider.URI, null);
         }
     }
+
+    /** Caches the sleep and stress values read from the local health store. */
+    public void recordHealthIndices(int sleepMinutes, long sleepAtMs, int stress, long stressAtMs) {
+        synchronized (STATE_LOCK) {
+            if (!isUnlocked()) return;
+            LocalPrefs state = state();
+            if (state.getString("deviceId", "").isBlank()) return;
+            boolean hasSleep = sleepMinutes > 0 && sleepMinutes <= 24 * 60 && sleepAtMs > 0;
+            boolean hasStress = stress > 0 && stress <= 100 && stressAtMs > 0;
+            boolean sleepChanged = hasSleep
+                    && (state.getInt("sleepMinutes", -1) != sleepMinutes
+                    || state.getLong("sleepAtMs", 0) != sleepAtMs);
+            boolean stressChanged = hasStress
+                    && (state.getInt("stress", -1) != stress
+                    || state.getLong("stressAtMs", 0) != stressAtMs);
+            if (!sleepChanged && !stressChanged) return;
+            LocalPrefs.Editor edit = state.edit();
+            if (sleepChanged) edit.putInt("sleepMinutes", sleepMinutes).putLong("sleepAtMs", sleepAtMs);
+            if (stressChanged) edit.putInt("stress", stress).putLong("stressAtMs", stressAtMs);
+            if (!edit.putLong("revision", state.getLong("revision", 0) + 1).commit()) {
+                throw new IllegalStateException("BAND_STATE_STORAGE_FAILED");
+            }
+            context.getContentResolver().notifyChange(DeviceCardProvider.URI, null);
+        }
+    }
     /** A daily report replaces the total. Minute sums on the same local day only move the total up. */
     public void recordDailySteps(long stepsToday, long measuredAtMs, boolean authoritative) {
         synchronized (STATE_LOCK) {
@@ -374,6 +447,65 @@ public final class BandStateRepository {
             new BandStateRepository(context).recordDailySteps(steps.steps, steps.measuredAtMs, steps.authoritative);
         } catch (Exception unavailable) {
             // A locked or unconfirmed store leaves the last displayed total unchanged.
+        }
+    }
+
+    /** Refreshes the latest main sleep session and stress score for the live notice. */
+    public static void refreshStoredHealth(Context context) {
+        ZoneId zone = ZoneId.systemDefault();
+        long now = System.currentTimeMillis();
+        try {
+            BindingStore.Identity binding = new BindingStore(context).readIdentity();
+            if (binding == null || binding.deviceId().isBlank()) return;
+            int sleepMinutes = -1;
+            long sleepAtMs = 0;
+            try (HealthRecordStore store = new HealthRecordStore(context)) {
+                java.util.List<HealthRecord> intervals = store.storedRecords(binding.deviceId(),
+                        "sleep_interval", now - 4L * 86_400_000L, now + 86_400_000L);
+                java.util.List<io.github.zhushao233.mibandoplusbridge.fly.hook.OHealthSleepPlan.Night>
+                        nights = io.github.zhushao233.mibandoplusbridge.fly.hook.OHealthSleepPlan
+                        .nights(intervals, zone);
+                java.util.List<io.github.zhushao233.mibandoplusbridge.fly.hook.OHealthSleepPlan.Night>
+                        main = nights.stream().filter(night -> night.sleepMinutes() >= 120).toList();
+                var pool = main.isEmpty() ? nights : main;
+                var latest = pool.stream().max(java.util.Comparator.comparingLong(
+                        io.github.zhushao233.mibandoplusbridge.fly.hook.OHealthSleepPlan.Night::wakeMs))
+                        .orElse(null);
+                if (latest != null) {
+                    sleepMinutes = (int) Math.min(latest.sleepMinutes(), 24 * 60);
+                    sleepAtMs = latest.wakeMs();
+                }
+            } catch (Exception unavailable) {
+                // Keep the previous snapshot; its own freshness check hides stale values.
+            }
+            int stress = -1;
+            long stressAtMs = 0;
+            try (HealthRecordStore store = new HealthRecordStore(context)) {
+                java.util.List<HealthRecord> rows = store.storedRecords(binding.deviceId(),
+                        "stress", now - 86_400_000L, now + 60_000L);
+                HealthRecord latest = null;
+                for (HealthRecord row : rows) {
+                    if (row.value == null) continue;
+                    int value = row.value.intValue();
+                    if (value < 1 || value > 100) continue;
+                    if (latest == null || row.endMs > latest.endMs
+                            || row.endMs == latest.endMs && row.startMs > latest.startMs) {
+                        latest = row;
+                    }
+                }
+                if (latest != null) {
+                    stress = latest.value.intValue();
+                    stressAtMs = latest.endMs;
+                }
+            } catch (Exception unavailable) {
+                // The stress source needs a confirmed account; the notice hides it until then.
+            }
+            if (sleepMinutes > 0 || stress > 0) {
+                new BandStateRepository(context).recordHealthIndices(
+                        sleepMinutes, sleepAtMs, stress, stressAtMs);
+            }
+        } catch (Exception unavailable) {
+            // A locked or unconfirmed store leaves the last health snapshot unchanged.
         }
     }
 

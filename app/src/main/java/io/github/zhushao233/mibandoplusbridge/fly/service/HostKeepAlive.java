@@ -27,7 +27,7 @@ public final class HostKeepAlive {
 
     /** Binder and broadcast threads return before su finishes. */
     public static void startBridgeAsync(Context context) {
-        if (context == null) return;
+        if (context == null || !BandLiveService.mayWake(context)) return;
         Context app = context.getApplicationContext();
         if (!claim(bridgeRootAt, System.currentTimeMillis(), ROOT_GAP_MS)) return;
         root.execute(() -> runBridge(app));
@@ -35,7 +35,7 @@ public final class HostKeepAlive {
 
     /** Package-replaced recovery. The caller is already off the main thread. */
     public static void startBridge(Context context) {
-        if (context == null) return;
+        if (context == null || !BandLiveService.mayWake(context)) return;
         if (!claim(bridgeRootAt, System.currentTimeMillis(), ROOT_GAP_MS)) return;
         runBridge(context.getApplicationContext());
     }

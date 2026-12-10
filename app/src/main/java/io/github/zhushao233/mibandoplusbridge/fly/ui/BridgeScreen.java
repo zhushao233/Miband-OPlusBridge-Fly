@@ -45,6 +45,10 @@ import com.itos.coui.host.CouiHostFont;
 import com.itos.coui.host.CouiSwitchView;
 import com.itos.coui.host.CouiTabBarView;
 import com.itos.coui.host.CouiTopBarView;
+import com.google.android.material.shape.CornerTreatment;
+import com.google.android.material.shape.MaterialShapeDrawable;
+import com.google.android.material.shape.ShapeAppearanceModel;
+import com.google.android.material.shape.ShapePath;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -992,20 +996,28 @@ public final class BridgeScreen {
     // ---- containers ----
 
     public LinearLayout card() {
-        return card(body);
+        return cardWith(body, UiStyle.material(activity)
+                ? color(io.github.zhushao233.mibandoplusbridge.fly.R.color.surface_container_low)
+                : color(com.hchen.himiuix.R.color.miuix_basic_background_color), false);
+    }
+
+    public LinearLayout cardCompact() {
+        return cardWith(body, UiStyle.material(activity)
+                ? color(io.github.zhushao233.mibandoplusbridge.fly.R.color.surface_container_low)
+                : color(com.hchen.himiuix.R.color.miuix_basic_background_color), true);
     }
 
     public LinearLayout card(LinearLayout parent) {
         return cardWith(parent, UiStyle.material(activity)
                 ? color(io.github.zhushao233.mibandoplusbridge.fly.R.color.surface_container_low)
-                : color(com.hchen.himiuix.R.color.miuix_basic_background_color));
+                : color(com.hchen.himiuix.R.color.miuix_basic_background_color), false);
     }
 
     /** Card with a Miuix section title. */
     public LinearLayout section(String title) {
         MiuixCard inner = cardWith(body, UiStyle.material(activity)
                 ? color(io.github.zhushao233.mibandoplusbridge.fly.R.color.surface_container_low)
-                : color(com.hchen.himiuix.R.color.miuix_basic_background_color));
+                : color(com.hchen.himiuix.R.color.miuix_basic_background_color), false);
         inner.setDividerTitle(title);
         UiFont.applyAll(inner);
         return inner;
@@ -1013,7 +1025,7 @@ public final class BridgeScreen {
 
     /** Tinted card for something the user can act on now. */
     public LinearLayout noticeCard(Tone tone) {
-        MiuixCard inner = cardWith(body, background(tone));
+        MiuixCard inner = cardWith(body, background(tone), false);
         inner.setTag(tone);
         return inner;
     }
@@ -1049,20 +1061,41 @@ public final class BridgeScreen {
         return content;
     }
 
-    private MiuixCard cardWith(LinearLayout parent, int fill) {
+    private MiuixCard cardWith(LinearLayout parent, int fill, boolean compact) {
         MiuixCard card = new MiuixCard(activity);
         CardView nativeCard = card.findViewById(com.hchen.himiuix.R.id.miuix_card);
-        nativeCard.setCardBackgroundColor(fill);
         boolean material = UiStyle.material(activity);
-        nativeCard.setRadius(dp(activity, material ? 14 : 22));
+        nativeCard.setCardBackgroundColor(Color.TRANSPARENT);
+        nativeCard.setRadius(0);
+        MaterialShapeDrawable background = new MaterialShapeDrawable(
+                ShapeAppearanceModel.builder()
+                        .setAllCorners(new SmoothCornerTreatment())
+                        .setAllCornerSizes(dp(activity, material ? 14 : 22))
+                        .build());
+        background.setFillColor(ColorStateList.valueOf(fill));
+        nativeCard.setBackground(background);
         nativeCard.setCardElevation(dp(activity, material ? 1 : 0));
         if (card.content != null) {
-            card.content.setPadding(0, dp(activity, 10), 0, dp(activity, 6));
+            card.content.setPadding(0, dp(activity, compact ? 2 : 10), 0,
+                    dp(activity, compact ? 0 : 6));
         }
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.bottomMargin = dp(activity, 4);
+        params.leftMargin = dp(activity, 2);
+        params.rightMargin = dp(activity, 2);
+        params.bottomMargin = dp(activity, 2);
         parent.addView(card, params);
         return card;
+    }
+
+    private static final class SmoothCornerTreatment extends CornerTreatment {
+        @Override
+        public void getCornerPath(ShapePath shapePath, float angle, float radius,
+                                  float cornerSize) {
+            float size = radius * cornerSize;
+            float control = size * 0.38f;
+            shapePath.reset(0, size, 180, 180 - angle);
+            shapePath.cubicToPoint(0, control, control, 0, size, 0);
+        }
     }
 
     // ---- small widgets ----

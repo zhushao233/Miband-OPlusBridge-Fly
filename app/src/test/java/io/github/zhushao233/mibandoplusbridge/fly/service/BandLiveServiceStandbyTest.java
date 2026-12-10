@@ -218,6 +218,29 @@ public final class BandLiveServiceStandbyTest {
         assertEquals("小米手环9", state.connectedTitle("  小米手环9  "));
     }
 
+    @Test public void noticeStateRepostsWhenTheCustomLayoutFlagChanges() {
+        var state = new BandLiveService.NoticeState();
+        List<String> posted = new ArrayList<>();
+        java.util.function.BiConsumer<Boolean, String> record =
+                (offered, line) -> posted.add(line);
+        state.update("小米手环9 NFC", "", "12:05", false, () -> { }, record);
+        state.update("小米手环9 NFC", "", "12:05", true, () -> { }, record);
+        assertEquals(List.of("", ""), posted);
+        assertEquals("The custom flag re-posts even with identical text", 2, posted.size());
+    }
+
+    @Test public void noticeStateRebasesWhenOnlyTheTimelineChanges() {
+        var state = new BandLiveService.NoticeState();
+        List<String> posted = new ArrayList<>();
+        java.util.function.BiConsumer<Boolean, String> record =
+                (offered, line) -> posted.add(line);
+        state.update("小米手环9 NFC", "已连接", "1", true, 100L, () -> { }, record);
+        state.update("小米手环9 NFC", "已连接", "1", true, 100L, () -> { }, record);
+        assertEquals(1, posted.size());
+        state.update("小米手环9 NFC", "已连接", "1", true, 200L, () -> { }, record);
+        assertEquals(2, posted.size());
+    }
+
     /** Steps lead, the level follows, and both share one line. */
     @Test public void statusLinePutsStepsBeforeTheLevel() {
         assertEquals("步数 12345 · 电量 80%", BandLiveService.statusLine(12345L, 80));
@@ -244,6 +267,22 @@ public final class BandLiveServiceStandbyTest {
         assertEquals(-1L, BandLiveService.todaySteps(4321L, yesterday, now));
         assertEquals(-1L, BandLiveService.todaySteps(-1L, earlierToday, now));
         assertEquals(-1L, BandLiveService.todaySteps(4321L, 0L, now));
+    }
+
+    @Test public void todayHeartRateIgnoresAStaleOrInvalidSample() {
+        ZoneId zone = ZoneId.systemDefault();
+        long now = java.time.LocalDateTime.of(2026, 12, 9, 12, 0).atZone(zone)
+                .toInstant().toEpochMilli();
+        long earlierToday = java.time.LocalDateTime.of(2026, 12, 9, 8, 30).atZone(zone)
+                .toInstant().toEpochMilli();
+        long yesterday = java.time.LocalDateTime.of(2026, 12, 8, 22, 0).atZone(zone)
+                .toInstant().toEpochMilli();
+
+        assertEquals(72, BandLiveService.todayHeartRate(72, earlierToday, now));
+        assertEquals(-1, BandLiveService.todayHeartRate(72, yesterday, now));
+        assertEquals(-1, BandLiveService.todayHeartRate(0, earlierToday, now));
+        assertEquals(-1, BandLiveService.todayHeartRate(251, earlierToday, now));
+        assertEquals(-1, BandLiveService.todayHeartRate(72, 0L, now));
     }
 
     private static final class FakeScheduler extends AbstractExecutorService implements ScheduledExecutorService {
@@ -303,6 +342,23 @@ public final class BandLiveServiceStandbyTest {
         assertFalse(BandLiveService.mayRefreshSteps(false, true));
     }
 
+    @Test public void keepAliveNeedsRegistrationOwnershipAndAnUnlockedUser() {
+        assertTrue(BandLiveService.mayWake(true, true, true, false, false));
+        assertFalse("unregistered must never wake", BandLiveService.mayWake(false, true, true, false, false));
+        assertFalse("official ownership must not wake", BandLiveService.mayWake(true, false, true, false, false));
+        assertFalse("a locked user must not wake", BandLiveService.mayWake(true, true, false, false, false));
+        assertFalse("diagnostics own the transport", BandLiveService.mayWake(true, true, true, true, false));
+        assertFalse("an expired build must not wake", BandLiveService.mayWake(true, true, true, false, true));
+    }
+
+    @Test public void foregroundStartIsBlockedWithoutARegisteredSession() {
+        assertTrue(BandLiveService.startBlocked(false, false, true, false));
+        assertTrue(BandLiveService.startBlocked(false, true, true, true));
+        assertTrue(BandLiveService.startBlocked(false, false, false, true));
+        assertTrue(BandLiveService.startBlocked(true, false, true, true));
+        assertFalse(BandLiveService.startBlocked(false, false, true, true));
+    }
+
     /** 15 minutes daytime, 60 minutes at night, decided by the clock inside the saved window. */
     @Test public void theRefreshCadenceIsFifteenMinutesByDayAndOneHourAtNight() {
         var preset = new io.github.zhushao233.mibandoplusbridge.fly.notify.SleepProtectionSchedule
@@ -335,6 +391,20 @@ public final class BandLiveServiceStandbyTest {
         assertEquals("60:00", BandLiveService.formatCountdown(3600));
         assertEquals("62:05", BandLiveService.formatCountdown(3725));
         assertEquals("nothing scheduled, nothing to draw", "", BandLiveService.formatCountdown(-1));
+    }
+
+    @Test public void inlineRefreshWakesOnTheNextMinuteBoundary() {
+        long second = TimeUnit.SECONDS.toNanos(1);
+        long now = 10 * second;
+        long minute = TimeUnit.MINUTES.toNanos(1);
+        assertEquals("five seconds until the label changes", 5_050L,
+                BandLiveService.nextInlineRefreshDelayMs(now + 12 * minute + 5 * second, now));
+        assertEquals("a whole-minute remainder waits one full minute", 60_050L,
+                BandLiveService.nextInlineRefreshDelayMs(now + 12 * minute, now));
+        assertEquals("a due round needs no timer", -1L,
+                BandLiveService.nextInlineRefreshDelayMs(now, now));
+        assertEquals("no scheduled round needs no timer", -1L,
+                BandLiveService.nextInlineRefreshDelayMs(0L, now));
     }
 
     /**

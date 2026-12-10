@@ -169,6 +169,7 @@ final class HealthReplay implements AutoCloseable {
         }
         alignStoredSleep(identity);
         if (!closed) BandStateRepository.refreshStoredSteps(context);
+        if (!closed) BandStateRepository.refreshStoredHealth(context);
         status.accept("HEALTH_LOCAL_RECORDS_READY");
     }
 

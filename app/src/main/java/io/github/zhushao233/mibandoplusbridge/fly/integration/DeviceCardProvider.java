@@ -351,6 +351,9 @@ public final class DeviceCardProvider extends ContentProvider {
         if ("spaceSessionReset".equals(method)) {
             requireHealthOrHost();
             long sinceMs = extras == null ? 0L : extras.getLong("sinceMs", 0L);
+            // The device-space host can see its own card database; when Health's card is still
+            // stored, keep the defer lease instead of re-publishing the bridge row on restart.
+            boolean keepHealth = extras != null && extras.getBoolean("keepHealth", false);
             long identity = Binder.clearCallingIdentity();
             try {
                 var space = io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs.open(getContext(), "space-card");
@@ -364,7 +367,7 @@ public final class DeviceCardProvider extends ContentProvider {
                 android.util.Log.i("OplusBandBridge", "DEVICE_CARD_SESSION_VALUES since=" + sinceMs
                         + " healthAt=" + healthAtMs + " yieldAt=" + yieldAtMs
                         + " healthStale=" + healthStale + " yieldStale=" + yieldStale);
-                if (healthStale) {
+                if (healthStale && !keepHealth) {
                     space.edit()
                             .putBoolean("healthPresent", false)
                             .putLong("healthAtMs", 0L)
@@ -381,7 +384,7 @@ public final class DeviceCardProvider extends ContentProvider {
                     getContext().getContentResolver().notifyChange(URI, null);
                 }
                 Bundle result = new Bundle();
-                result.putBoolean("cleared", healthStale || yieldStale);
+                result.putBoolean("cleared", (healthStale && !keepHealth) || yieldStale);
                 return result;
             } finally {
                 Binder.restoreCallingIdentity(identity);
@@ -416,10 +419,10 @@ public final class DeviceCardProvider extends ContentProvider {
         }
         requireReader();
         if (!"bandDisplay".equals(method)) throw new SecurityException("DEVICE_CARD_READ_ONLY");
-        HostKeepAlive.ensureBridge(getContext());
         var state = state();
-        Bundle display = new Bundle();
         boolean registered = state.getBoolean("registered", false);
+        if (registered) HostKeepAlive.ensureBridge(getContext());
+        Bundle display = new Bundle();
         String modelId = state.getString("modelId", "");
         display.putBoolean("registered", registered);
         display.putString("name", BandCatalog.displayName(modelId, state.getString("name", "")));
