@@ -19,10 +19,12 @@ public abstract class XC_MethodHook {
 
     final Object intercept(XposedInterface.Chain chain) throws Throwable {
         MethodHookParam param = new MethodHookParam(chain);
+        Object[] originalArgs = param.args.clone();
         try {
             beforeHookedMethod(param);
         } catch (Throwable failure) {
             HookRuntime.log("HOOK_BEFORE_FAILED " + chain.getExecutable(), failure);
+            System.arraycopy(originalArgs, 0, param.args, 0, originalArgs.length);
             param.result = null;
             param.throwable = null;
             param.returnEarly = false;

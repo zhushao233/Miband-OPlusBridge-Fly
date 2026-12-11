@@ -101,6 +101,19 @@ public class XposedAdapterTest {
         assertFalse(chain.proceeded == null);
     }
 
+    @Test public void aFailingBeforeRestoresEveryOriginalArgument() throws Throwable {
+        FakeChain chain = new FakeChain("original", null, "a", 1);
+        Object result = new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                param.args[0] = "half-changed";
+                param.args[1] = 9;
+                throw new RuntimeException("before");
+            }
+        }.intercept(chain);
+        assertEquals("original", result);
+        assertEquals(Arrays.asList("a", 1), Arrays.asList(chain.proceeded));
+    }
+
     static class Base {
         String pick(Object value) { return "object"; }
         String pick(CharSequence value) { return "chars"; }
