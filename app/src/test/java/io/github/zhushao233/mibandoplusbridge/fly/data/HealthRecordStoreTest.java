@@ -62,6 +62,14 @@ public final class HealthRecordStoreTest {
                 0, 0));
     }
 
+    @Test public void databaseBytesExcludeFreelistPages() {
+        assertEquals(600L * 4096, HealthRecordStore.databaseBytes(1000, 400, 4096));
+        assertEquals(0, HealthRecordStore.databaseBytes(100, 400, 4096));
+        assertEquals(1000L * 4096, HealthRecordStore.databaseBytes(1000, -20, 4096));
+        assertEquals(0, HealthRecordStore.databaseBytes(1000, 400, 0));
+        assertEquals(0, HealthRecordStore.databaseBytes(0, 0, 4096));
+    }
+
     @Test public void onlyTheExactConfirmedAccountHashMatches() {
         assertTrue(HealthRecordStore.accountHashMatches("abc", "abc"));
         assertFalse(HealthRecordStore.accountHashMatches("abc", "def"));

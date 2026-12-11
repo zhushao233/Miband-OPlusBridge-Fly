@@ -634,15 +634,31 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
     }
 
     private static long databaseBytes(SQLiteDatabase db) {
+        long[] pages = databasePages(db);
+        return databaseBytes(pages[0], pages[1], pages[2]);
+    }
+
+    /** Freelist pages are already free; counting them made pruning look ineffective. */
+    static long databaseBytes(long pageCount, long freelistCount, long pageSize) {
+        if (pageCount <= 0 || pageSize <= 0) return 0;
+        long used = Math.max(0, pageCount - Math.max(0, freelistCount));
+        return used > Long.MAX_VALUE / pageSize ? Long.MAX_VALUE : used * pageSize;
+    }
+
+    private static long[] databasePages(SQLiteDatabase db) {
         long pages = 0;
+        long freelist = 0;
         long pageSize = 0;
         try (Cursor count = db.rawQuery("PRAGMA page_count", null)) {
             if (count.moveToFirst()) pages = count.getLong(0);
         }
+        try (Cursor free = db.rawQuery("PRAGMA freelist_count", null)) {
+            if (free.moveToFirst()) freelist = free.getLong(0);
+        }
         try (Cursor size = db.rawQuery("PRAGMA page_size", null)) {
             if (size.moveToFirst()) pageSize = size.getLong(0);
         }
-        return pages > 0 && pageSize > 0 ? pages * pageSize : 0;
+        return new long[]{pages, freelist, pageSize};
     }
 
     static long retentionCutoff(String kind, long nowMs) {
@@ -669,11 +685,15 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
         long now = System.currentTimeMillis();
         SharedPreferences prefs = context.getSharedPreferences(PRUNE_PREFS, Context.MODE_PRIVATE);
         if (!shouldPrune(prefs.getLong(PRUNE_AT, 0), now)) return 0;
+        int removed;
+        long[] before;
+        long[] after;
         synchronized (WRITE_LOCK) {
             SQLiteDatabase db = getWritableDatabase();
+            before = databasePages(db);
             db.beginTransaction();
             try {
-                int removed = 0;
+                removed = 0;
                 for (String kind : new String[] {"heart_rate", "steps_interval", "spo2", "stress",
                         "sleep_breath", "steps_day", "sleep_interval", "sleep_stage", "sport_track"}) {
                     long cutoff = retentionCutoff(kind, now);
@@ -684,13 +704,19 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
                                     + " AND records.record_id=measurements.record_id)",
                             new String[] {kind, Long.toString(cutoff)});
                 }
+                after = databasePages(db);
                 db.setTransactionSuccessful();
-                prefs.edit().putLong(PRUNE_AT, now).commit();
-                return removed;
             } finally {
                 db.endTransaction();
             }
         }
+        prefs.edit().putLong(PRUNE_AT, now).commit();
+        SessionLog.line(context, "HEALTH_PRUNE removed=" + removed
+                + " pages=" + before[0] + "->" + after[0]
+                + " freelist=" + before[1] + "->" + after[1]
+                + " bytes=" + databaseBytes(before[0], before[1], before[2])
+                + "->" + databaseBytes(after[0], after[1], after[2]));
+        return removed;
     }
 
     public int count() {
