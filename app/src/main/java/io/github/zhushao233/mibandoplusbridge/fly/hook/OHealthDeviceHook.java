@@ -3017,41 +3017,59 @@ public final class OHealthDeviceHook {
                     (Boolean.TRUE.equals(enabled) ? open : closed).add(pkg);
                 }
             }
-            Class<?> notifHolderClass = firstClass(loader,
-                    "com.heytap.health.watch.notification.impl.module.NotificationHolder",
-                    "com.heytap.health.watch.notification.impl.module.a");
-            String[] defaults = null;
-            String[] mms = null;
-            if (notifHolderClass != null) {
-                boolean renamedNotif = notifHolderClass.getName().endsWith(".a");
-                Object notificationHolder = XposedHelpers.getStaticObjectField(notifHolderClass, "INSTANCE");
-                Object config = configOf(notificationHolder, renamedNotif);
-                defaults = stringArray(config == null ? null : callOrNull(config, "getWhiteList"));
-                mms = stringArray(renamedNotif
-                        ? (config == null ? null : callOrNull(config, "getMms"))
-                        : callOrNull(notificationHolder, "mms"));
-            }
-            Bundle extras = new Bundle();
-            extras.putBoolean("main", main);
-            extras.putBoolean("screenOnPush", screen);
-            extras.putStringArray("open", open.toArray(String[]::new));
-            extras.putStringArray("closed", closed.toArray(String[]::new));
-            if (defaults != null) extras.putStringArray("defaults", defaults);
-            if (mms != null) extras.putStringArray("mms", mms);
-            hostContext.getContentResolver().call(
-                    io.github.zhushao233.mibandoplusbridge.fly.integration.HostNotifyProvider.URI,
-                    "policySnapshot", null, extras);
-            policyCache = new AllowlistCache(main, screen, open, closed,
+            AllowlistCache cache = new AllowlistCache(main, screen, open, closed,
                     android.os.SystemClock.elapsedRealtime());
-            String pushed = "OHEALTH_POLICY_PUSH main=" + main + " screen=" + screen
-                    + " open=" + open.size() + " closed=" + closed.size();
-            HookRuntime.log(pushed);
-            trace(pushed);
+            Throwable pushFailure = AllowlistCache.installThenPush(cache, value -> policyCache = value,
+                    () -> {
+                        String ready = "OHEALTH_POLICY_CACHE_READY source=push main=" + main
+                                + " screen=" + screen + " open=" + open.size()
+                                + " closed=" + closed.size();
+                        HookRuntime.log(ready);
+                        trace(ready);
+                    },
+                    () -> {
+                        Class<?> notifHolderClass = firstClass(loader,
+                                "com.heytap.health.watch.notification.impl.module.NotificationHolder",
+                                "com.heytap.health.watch.notification.impl.module.a");
+                        String[] defaults = null;
+                        String[] mms = null;
+                        if (notifHolderClass != null) {
+                            boolean renamedNotif = notifHolderClass.getName().endsWith(".a");
+                            Object notificationHolder = XposedHelpers.getStaticObjectField(notifHolderClass, "INSTANCE");
+                            Object config = configOf(notificationHolder, renamedNotif);
+                            defaults = stringArray(config == null ? null : callOrNull(config, "getWhiteList"));
+                            mms = stringArray(renamedNotif
+                                    ? (config == null ? null : callOrNull(config, "getMms"))
+                                    : callOrNull(notificationHolder, "mms"));
+                        }
+                        Bundle extras = new Bundle();
+                        extras.putBoolean("main", main);
+                        extras.putBoolean("screenOnPush", screen);
+                        extras.putStringArray("open", open.toArray(String[]::new));
+                        extras.putStringArray("closed", closed.toArray(String[]::new));
+                        if (defaults != null) extras.putStringArray("defaults", defaults);
+                        if (mms != null) extras.putStringArray("mms", mms);
+                        hostContext.getContentResolver().call(
+                                io.github.zhushao233.mibandoplusbridge.fly.integration.HostNotifyProvider.URI,
+                                "policySnapshot", null, extras);
+                    });
+            if (pushFailure == null) {
+                String pushed = "OHEALTH_POLICY_PUSH main=" + main + " screen=" + screen
+                        + " open=" + open.size() + " closed=" + closed.size();
+                HookRuntime.log(pushed);
+                trace(pushed);
+            } else {
+                String detail = String.valueOf(pushFailure);
+                if (detail.length() > 180) detail = detail.substring(0, 180);
+                HookRuntime.log("OHEALTH_POLICY_PUSH_FAILED " + detail);
+                trace("OHEALTH_POLICY_PUSH_FAILED " + pushFailure.getClass().getSimpleName());
+                if (generation == policyGeneration.get()) retryPolicy(pushFailure.getClass().getSimpleName());
+            }
         } catch (Throwable failure) {
             String detail = String.valueOf(failure);
             if (detail.length() > 180) detail = detail.substring(0, 180);
-            HookRuntime.log("OHEALTH_POLICY_PUSH_FAILED " + detail);
-            trace("OHEALTH_POLICY_PUSH_FAILED " + failure.getClass().getSimpleName());
+            HookRuntime.log("OHEALTH_POLICY_CACHE_FAILED " + detail);
+            trace("OHEALTH_POLICY_CACHE_FAILED " + failure.getClass().getSimpleName());
             if (generation == policyGeneration.get()) retryPolicy(failure.getClass().getSimpleName());
         }
     }

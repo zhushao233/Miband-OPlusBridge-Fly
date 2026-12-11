@@ -4,6 +4,7 @@ package io.github.zhushao233.mibandoplusbridge.fly.hook;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * Snapshot of the Health notification allowlist pushed from the policy store. The notification path
@@ -36,6 +37,27 @@ final class AllowlistCache {
         Decision(String block, boolean refresh) {
             this.block = block;
             this.refresh = refresh;
+        }
+    }
+
+    @FunctionalInterface
+    interface Push {
+        void run() throws Throwable;
+    }
+
+    /**
+     * Installs the snapshot first, then pushes it to the bridge. A bridge failure returns the
+     * exception but leaves the local snapshot usable for notification filtering.
+     */
+    static Throwable installThenPush(AllowlistCache cache, Consumer<AllowlistCache> install,
+            Runnable installed, Push push) {
+        install.accept(cache);
+        installed.run();
+        try {
+            push.run();
+            return null;
+        } catch (Throwable failure) {
+            return failure;
         }
     }
 
