@@ -25,11 +25,21 @@ public final class BandDetailsAccessTest {
     }
 
     @Test public void externalCallerMustNameTheBoundDevice() {
-        assertFalse(BandDetailsActivity.deviceIdAllowed(null, "bound", false));
-        assertFalse(BandDetailsActivity.deviceIdAllowed("", "bound", false));
-        assertFalse(BandDetailsActivity.deviceIdAllowed("other", "bound", false));
-        assertTrue(BandDetailsActivity.deviceIdAllowed("bound", "bound", false));
-        assertTrue(BandDetailsActivity.deviceIdAllowed(null, "bound", true));
-        assertFalse(BandDetailsActivity.deviceIdAllowed("other", "bound", true));
+        assertFalse(BandDetailsActivity.deviceIdAllowed(null, "bound", false, false));
+        assertFalse(BandDetailsActivity.deviceIdAllowed("", "bound", false, false));
+        assertFalse(BandDetailsActivity.deviceIdAllowed("other", "bound", false, false));
+        assertTrue(BandDetailsActivity.deviceIdAllowed("bound", "bound", false, false));
+        assertTrue(BandDetailsActivity.deviceIdAllowed(null, "bound", true, false));
+        assertFalse(BandDetailsActivity.deviceIdAllowed("other", "bound", true, false));
+    }
+
+    @Test public void verifiedHostMayOmitTheDeviceId() {
+        assertTrue(BandDetailsActivity.deviceIdAllowed(null, "bound", false, true));
+        assertTrue(BandDetailsActivity.deviceIdAllowed("", "bound", false, true));
+        assertTrue(BandDetailsActivity.deviceIdAllowed("bound", "bound", false, true));
+        assertFalse(BandDetailsActivity.deviceIdAllowed("other", "bound", false, true));
+        assertFalse(BandDetailsActivity.deviceIdAllowed(null, null, false, true));
+        assertFalse(BandDetailsActivity.deviceIdAllowed("", "", false, true));
+        assertTrue(BandDetailsActivity.deviceIdAllowed(null, null, true, false));
     }
 }

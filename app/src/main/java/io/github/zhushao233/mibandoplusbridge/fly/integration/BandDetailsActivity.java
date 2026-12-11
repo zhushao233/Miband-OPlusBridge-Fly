@@ -76,6 +76,7 @@ public final class BandDetailsActivity extends AppCompatActivity {
         String launchedFrom = getLaunchedFromPackage();
         String calling = getCallingPackage();
         boolean internalEntry = isInternalEntry(getIntent(), getPackageName());
+        boolean verifiedHost = DEVICE_SPACE.equals(resolvedCaller(launchedFrom, calling));
         if (!launchAllowed(launchedFrom, calling, getPackageName(), internalEntry)) {
             io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
                     "BAND_DETAILS_CALLER_REJECTED");
@@ -84,11 +85,16 @@ public final class BandDetailsActivity extends AppCompatActivity {
         }
         String boundId = io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs.open(this, "band-state")
                 .getString("deviceId", "");
-        if (!deviceIdAllowed(requestedDeviceId(getIntent()), boundId, internalEntry)) {
+        String requestedId = requestedDeviceId(getIntent());
+        if (!deviceIdAllowed(requestedId, boundId, internalEntry, verifiedHost)) {
             io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
                     "BAND_DETAILS_DEVICE_REJECTED");
             finish();
             return;
+        }
+        if ((requestedId == null || requestedId.isBlank())
+                && boundId != null && !boundId.isBlank()) {
+            getIntent().putExtra("device_id", boundId);
         }
         if (!panelRequest(getIntent())) setTheme(io.github.zhushao233.mibandoplusbridge.fly.R.style.Theme_OplusBand);
         super.onCreate(state);
@@ -531,22 +537,28 @@ public final class BandDetailsActivity extends AppCompatActivity {
     }
 
     static boolean callerAllowed(String launchedFrom, String callingPackage, String selfPackage) {
-        String caller = launchedFrom != null && !launchedFrom.isBlank()
-                ? launchedFrom : callingPackage;
+        String caller = resolvedCaller(launchedFrom, callingPackage);
         return selfPackage != null && caller != null
                 && (selfPackage.equals(caller) || DEVICE_SPACE.equals(caller));
     }
 
+    static String resolvedCaller(String launchedFrom, String callingPackage) {
+        return launchedFrom != null && !launchedFrom.isBlank() ? launchedFrom : callingPackage;
+    }
+
     static boolean launchAllowed(String launchedFrom, String callingPackage, String selfPackage,
             boolean internalEntry) {
-        String caller = launchedFrom != null && !launchedFrom.isBlank()
-                ? launchedFrom : callingPackage;
+        String caller = resolvedCaller(launchedFrom, callingPackage);
         if (caller == null || caller.isBlank()) return internalEntry;
         return callerAllowed(launchedFrom, callingPackage, selfPackage);
     }
 
-    static boolean deviceIdAllowed(String requestedId, String boundId, boolean internalEntry) {
-        if (requestedId == null || requestedId.isBlank()) return internalEntry;
+    static boolean deviceIdAllowed(String requestedId, String boundId, boolean internalEntry,
+            boolean verifiedHost) {
+        if (requestedId == null || requestedId.isBlank()) {
+            if (internalEntry) return true;
+            return verifiedHost && boundId != null && !boundId.isBlank();
+        }
         return boundId != null && !boundId.isBlank() && requestedId.equals(boundId);
     }
 
