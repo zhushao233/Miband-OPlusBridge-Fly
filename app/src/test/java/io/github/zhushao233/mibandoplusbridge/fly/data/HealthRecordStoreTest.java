@@ -62,6 +62,28 @@ public final class HealthRecordStoreTest {
                 0, 0));
     }
 
+    @Test public void onlyTheExactConfirmedAccountHashMatches() {
+        assertTrue(HealthRecordStore.accountHashMatches("abc", "abc"));
+        assertFalse(HealthRecordStore.accountHashMatches("abc", "def"));
+        assertFalse(HealthRecordStore.accountHashMatches(null, "abc"));
+        assertFalse(HealthRecordStore.accountHashMatches("abc", null));
+    }
+
+    @Test public void accountProposalRequiresUserConfirmationAndAFreshFingerprint() {
+        long now = 1_800_000_000_000L;
+        String proposed = "a".repeat(64);
+        assertNull(HealthRecordStore.proposalError(proposed, proposed, true, now, now));
+        assertEquals("HEALTH_ACCOUNT_USER_CONFIRMATION_REQUIRED",
+                HealthRecordStore.proposalError(proposed, proposed, false, now, now));
+        assertEquals("HEALTH_ACCOUNT_PROPOSAL_CHANGED",
+                HealthRecordStore.proposalError(proposed, "b".repeat(64), true, now, now));
+        assertEquals("HEALTH_ACCOUNT_PROPOSAL_EXPIRED",
+                HealthRecordStore.proposalError(proposed, proposed, true, now,
+                        now + HealthRecordStore.ACCOUNT_PROPOSAL_TTL_MS + 1));
+        assertEquals("HEALTH_ACCOUNT_PROPOSAL_EXPIRED",
+                HealthRecordStore.proposalError(proposed, proposed, true, 0, now));
+    }
+
     @Test public void upgradeV2ToV3CreatesOnlyNewIndexes() {
         AtomicInteger v1Runs = new AtomicInteger();
         List<String> sql = new ArrayList<>();

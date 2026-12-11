@@ -166,6 +166,7 @@ public final class HealthQueueProvider extends ContentProvider {
                         || "com.heytap.health".equals(account)) {
                     return status(store.accountState());
                 }
+                // First import from the real host account; this is the only non-interactive path.
                 store.confirmAccountHash(HealthRecordStore.hashAccount(account));
                 notifyRecordsChanged();
                 return status("HEALTH_ACCOUNT_CONFIRMED");
@@ -173,22 +174,25 @@ public final class HealthQueueProvider extends ContentProvider {
             case "proposeAccount": {
                 if (self || extras == null) throw new SecurityException("OHEALTH_CALLER_REQUIRED");
                 String account = extras.getString("account");
-                proposedFingerprint = HealthRecordStore.hashAccount(account);
+                if (account == null || account.isBlank() || account.length() > 512
+                        || "com.heytap.health".equals(account)) {
+                    return status(store.accountState());
+                }
+                proposedFingerprint = HealthRecordStore.proposeAccount(account);
                 proposedAtMs = SystemClock.elapsedRealtime();
-                store.authorizedAccount(account); // The account Health presented becomes the write target. 
-                notifyRecordsChanged();
                 return status("ACCOUNT_PROPOSED");
             }
             case "confirmProposedAccount": {
                 requireSelf(self);
-                if (extras == null || !extras.getBoolean("userConfirmed", false)) {
-                    throw new SecurityException("HEALTH_ACCOUNT_USER_CONFIRMATION_REQUIRED");
-                }
-                if (proposedFingerprint == null || SystemClock.elapsedRealtime() - proposedAtMs > 300_000) {
-                    throw new IllegalStateException("HEALTH_ACCOUNT_PROPOSAL_EXPIRED");
-                }
-                if (!proposedFingerprint.equals(extras.getString("expectedFingerprint"))) {
-                    throw new SecurityException("HEALTH_ACCOUNT_PROPOSAL_CHANGED");
+                long now = SystemClock.elapsedRealtime();
+                String error = HealthRecordStore.proposalError(proposedFingerprint,
+                        extras == null ? null : extras.getString("expectedFingerprint"),
+                        extras != null && extras.getBoolean("userConfirmed", false), proposedAtMs, now);
+                if (error != null) {
+                    if ("HEALTH_ACCOUNT_PROPOSAL_EXPIRED".equals(error)) {
+                        throw new IllegalStateException(error);
+                    }
+                    throw new SecurityException(error);
                 }
                 store.confirmAccountHash(proposedFingerprint);
                 proposedFingerprint = null;

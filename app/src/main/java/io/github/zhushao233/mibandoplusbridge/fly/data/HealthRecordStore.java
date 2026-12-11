@@ -34,6 +34,7 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
     static final long LONG_RETENTION_MS = 730L * 24 * 60 * 60 * 1000;
     static final long SPORT_RETENTION_MS = 365L * 24 * 60 * 60 * 1000;
     static final long PRUNE_INTERVAL_MS = 24L * 60 * 60 * 1000;
+    static final long ACCOUNT_PROPOSAL_TTL_MS = 300_000L;
     private static final String PRUNE_PREFS = "health-record-maintenance";
     private static final String PRUNE_AT = "last_prune_ms";
     /** Serializes write transactions across independent helper instances in the same process. */
@@ -213,6 +214,43 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
         return account;
     }
 
+    /**
+     * Reads require the exact confirmed account. A host-proposed account is not a read target
+     * until the user confirms it through {@link #proposalError}.
+     */
+    public void requireConfirmedAccount(String account) {
+        if (account == null || account.isBlank() || account.length() > 512
+                || "com.heytap.health".equals(account)) {
+            throw new SecurityException("HEALTH_ACCOUNT_NOT_CONFIRMED");
+        }
+        String hash = hashAccount(account);
+        if (!accountHashMatches(hash, confirmedAccountHash())) {
+            throw new SecurityException("HEALTH_ACCOUNT_NOT_CONFIRMED");
+        }
+    }
+
+    static boolean accountHashMatches(String accountHash, String confirmedHash) {
+        return accountHash != null && confirmedHash != null && accountHash.equals(confirmedHash);
+    }
+
+    /** Records only the candidate fingerprint. The binding changes on confirmation or adopt. */
+    public static String proposeAccount(String account) {
+        return hashAccount(account);
+    }
+
+    public static String proposalError(String proposedFingerprint, String expectedFingerprint,
+            boolean userConfirmed, long proposedAtMs, long nowMs) {
+        if (!userConfirmed) return "HEALTH_ACCOUNT_USER_CONFIRMATION_REQUIRED";
+        if (proposedAtMs <= 0 || nowMs < proposedAtMs
+                || nowMs - proposedAtMs > ACCOUNT_PROPOSAL_TTL_MS) {
+            return "HEALTH_ACCOUNT_PROPOSAL_EXPIRED";
+        }
+        if (proposedFingerprint == null || !proposedFingerprint.equals(expectedFingerprint)) {
+            return "HEALTH_ACCOUNT_PROPOSAL_CHANGED";
+        }
+        return null;
+    }
+
     public record EnqueueResult(int revision, boolean added) {}
     public record ArchivedFile(String fileHash, String deviceId, String firmware, long capturedAtMs,
             String accountHash, int nextRecordIndex, String parseStatus, int recordCount) {}
@@ -345,24 +383,18 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
         return row;
     }
 
-    /** Any real OHealth account becomes the write target. A blank or tourist id leaves collection running. */
+    /** Compatibility probe. It never changes the binding. */
     public boolean authorizedAccount(String account) {
-        if (account == null || account.isBlank() || account.length() > 512 || "com.heytap.health".equals(account)) {
+        try {
+            requireConfirmedAccount(account);
+            return true;
+        } catch (SecurityException | IllegalArgumentException denied) {
             return false;
         }
-        String hash = hashAccount(account);
-        try (Cursor binding = getReadableDatabase().rawQuery(
-                "SELECT account_hash, paused FROM binding WHERE id=1", null)) {
-            if (binding.moveToFirst() && hash.equals(binding.getString(0)) && binding.getInt(1) == 0) {
-                return true;
-            }
-        }
-        confirmAccountHash(hash);
-        return true;
     }
 
     public Cursor pending(String account) {
-        if (!authorizedAccount(account)) throw new SecurityException("HEALTH_ACCOUNT_NOT_CONFIRMED");
+        requireConfirmedAccount(account);
         return getReadableDatabase().rawQuery("SELECT record_id AS recordId, revision, payload AS record "
                 + "FROM records WHERE account_hash=? AND account_hash=(SELECT account_hash FROM binding WHERE id=1 AND paused=0) "
                 + "ORDER BY rowid LIMIT " + PAGE_SIZE, new String[]{hashAccount(account)});
@@ -394,7 +426,7 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
     }
 
     public int acknowledge(String account, String recordId, int revision) {
-        if (!authorizedAccount(account)) throw new SecurityException("HEALTH_ACCOUNT_NOT_CONFIRMED");
+        requireConfirmedAccount(account);
         validateReceipt(recordId, revision);
         synchronized (WRITE_LOCK) {
             SQLiteDatabase db = getWritableDatabase();
@@ -413,7 +445,7 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
     }
 
     public int acknowledgeBatch(String account, String[] recordIds, int[] revisions) {
-        if (!authorizedAccount(account)) throw new SecurityException("HEALTH_ACCOUNT_NOT_CONFIRMED");
+        requireConfirmedAccount(account);
         validateReceiptBatch(recordIds, revisions);
         if (recordIds.length == 0) return 0;
         String hash = hashAccount(account);
@@ -435,7 +467,7 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
     }
 
     public int releaseUnsupported(String account, String recordId, int revision) throws JSONException {
-        if (!authorizedAccount(account)) throw new SecurityException("HEALTH_ACCOUNT_NOT_CONFIRMED");
+        requireConfirmedAccount(account);
         validateReceipt(recordId, revision);
         synchronized (WRITE_LOCK) {
             SQLiteDatabase db = getWritableDatabase();
@@ -464,7 +496,7 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
 
 
     public Cursor records(String account, String deviceId, String kind, long startMs, long endMs, String after) {
-        if (!authorizedAccount(account)) throw new SecurityException("HEALTH_ACCOUNT_NOT_CONFIRMED");
+        requireConfirmedAccount(account);
         if (isDeviceSleep(kind)) return deviceSleep(deviceId, kind, startMs, endMs, after);
         return measurements(hashAccount(account), deviceId, kind, startMs, endMs, after);
     }
@@ -797,7 +829,7 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
 
     /** Continuous stress 0 is an empty minute, not a reading. Ranges are [start, end). */
     public List<StressGap> unmeasuredStress(String account) {
-        if (!authorizedAccount(account)) throw new SecurityException("HEALTH_ACCOUNT_NOT_CONFIRMED");
+        requireConfirmedAccount(account);
         String hash = hashAccount(account);
         if (!hash.equals(requireConfirmedAccount(getReadableDatabase()))) {
             throw new SecurityException("HEALTH_ACCOUNT_NOT_CONFIRMED");
@@ -828,7 +860,7 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
     }
 
     public int forgetUnmeasuredStress(String account) {
-        if (!authorizedAccount(account)) throw new SecurityException("HEALTH_ACCOUNT_NOT_CONFIRMED");
+        requireConfirmedAccount(account);
         synchronized (WRITE_LOCK) {
             SQLiteDatabase db = getWritableDatabase();
             String hash = hashAccount(account);
