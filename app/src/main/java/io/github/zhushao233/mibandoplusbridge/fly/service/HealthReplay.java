@@ -170,6 +170,16 @@ final class HealthReplay implements AutoCloseable {
         alignStoredSleep(identity);
         if (!closed) BandStateRepository.refreshStoredSteps(context);
         if (!closed) BandStateRepository.refreshStoredHealth(context);
+        try {
+            int pruned = records.pruneMeasurements();
+            if (pruned > 0) {
+                io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(context,
+                        "history retention pruned " + pruned);
+            }
+        } catch (RuntimeException pruneFailure) {
+            io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(context,
+                    "history retention skipped " + pruneFailure.getClass().getSimpleName());
+        }
         status.accept("HEALTH_LOCAL_RECORDS_READY");
     }
 

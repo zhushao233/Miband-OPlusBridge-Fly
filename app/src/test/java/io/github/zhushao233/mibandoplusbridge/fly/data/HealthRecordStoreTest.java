@@ -22,6 +22,46 @@ public final class HealthRecordStoreTest {
                 HealthRecordStore.INDEX_MEASUREMENTS_DEVICE_SLEEP);
     }
 
+    @Test public void retentionCutoffMatchesEachMeasurementKind() {
+        long now = 1_800_000_000_000L;
+        for (String kind : List.of("heart_rate", "steps_interval", "spo2", "stress", "sleep_breath")) {
+            assertEquals(now - HealthRecordStore.SHORT_RETENTION_MS,
+                    HealthRecordStore.retentionCutoff(kind, now));
+        }
+        for (String kind : List.of("steps_day", "sleep_interval", "sleep_stage")) {
+            assertEquals(now - HealthRecordStore.LONG_RETENTION_MS,
+                    HealthRecordStore.retentionCutoff(kind, now));
+        }
+        assertEquals(now - HealthRecordStore.SPORT_RETENTION_MS,
+                HealthRecordStore.retentionCutoff("sport_track", now));
+        assertEquals(Long.MIN_VALUE, HealthRecordStore.retentionCutoff("sport_session", now));
+    }
+
+    @Test public void retentionLeavesRowsAfterTheCutoffAlone() {
+        long now = 1_800_000_000_000L;
+        long cutoff = HealthRecordStore.retentionCutoff("heart_rate", now);
+        assertTrue(now - HealthRecordStore.SHORT_RETENTION_MS - 1 < cutoff);
+        assertFalse(now - 1 < cutoff);
+    }
+
+    @Test public void pruningIsLimitedToOncePerDayAndSurvivesClockRollback() {
+        long now = 1_800_000_000_000L;
+        assertTrue(HealthRecordStore.shouldPrune(0, now));
+        assertFalse(HealthRecordStore.shouldPrune(now - HealthRecordStore.PRUNE_INTERVAL_MS + 1, now));
+        assertTrue(HealthRecordStore.shouldPrune(now - HealthRecordStore.PRUNE_INTERVAL_MS, now));
+        assertTrue(HealthRecordStore.shouldPrune(now + 1, now));
+        assertFalse(HealthRecordStore.shouldPrune(0, 0));
+    }
+
+    @Test public void capacityIncludesDatabaseGrowthBeyondTheOutbox() {
+        assertTrue(HealthRecordStore.hasCapacity(0, 0, 0));
+        assertTrue(HealthRecordStore.hasCapacity(HealthRecordStore.MAX_RECORDS - 1L,
+                0, HealthRecordStore.MAX_DATABASE_BYTES - 1));
+        assertFalse(HealthRecordStore.hasCapacity(0, 0, HealthRecordStore.MAX_DATABASE_BYTES));
+        assertFalse(HealthRecordStore.hasCapacity(HealthRecordStore.MAX_RECORDS,
+                0, 0));
+    }
+
     @Test public void upgradeV2ToV3CreatesOnlyNewIndexes() {
         AtomicInteger v1Runs = new AtomicInteger();
         List<String> sql = new ArrayList<>();

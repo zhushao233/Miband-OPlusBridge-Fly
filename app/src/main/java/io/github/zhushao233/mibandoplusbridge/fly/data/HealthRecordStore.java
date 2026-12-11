@@ -3,6 +3,7 @@ package io.github.zhushao233.mibandoplusbridge.fly.data;
 
 import android.content.Context;
 import android.content.ContentValues;
+import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
@@ -25,11 +26,19 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
     static final String INDEX_MEASUREMENTS_DEVICE_SLEEP =
             "CREATE INDEX IF NOT EXISTS measurements_device_sleep ON measurements("
             + "device_id, kind, record_id, start_ms, end_ms)";
-    private static final int MAX_RECORDS = 32768;
+    static final int MAX_RECORDS = 32768;
     private static final long MAX_BYTES = 64L * 1024 * 1024;
+    static final long MAX_DATABASE_BYTES = 512L * 1024 * 1024;
     private static final int MAX_RECORD_BYTES = 8192;
+    static final long SHORT_RETENTION_MS = 180L * 24 * 60 * 60 * 1000;
+    static final long LONG_RETENTION_MS = 730L * 24 * 60 * 60 * 1000;
+    static final long SPORT_RETENTION_MS = 365L * 24 * 60 * 60 * 1000;
+    static final long PRUNE_INTERVAL_MS = 24L * 60 * 60 * 1000;
+    private static final String PRUNE_PREFS = "health-record-maintenance";
+    private static final String PRUNE_AT = "last_prune_ms";
     /** Serializes write transactions across independent helper instances in the same process. */
     private static final Object WRITE_LOCK = new Object();
+    private final Context context;
 
     @FunctionalInterface
     interface SqlExecutor {
@@ -43,6 +52,7 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
 
     public HealthRecordStore(Context context) {
         super(requireCredentialProtected(context), "health-outbox.db", null, SCHEMA_VERSION);
+        this.context = context.getApplicationContext();
         setWriteAheadLoggingEnabled(true);
     }
 
@@ -553,9 +563,80 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
     }
 
     public boolean hasCapacity() {
-        try (Cursor totals = getReadableDatabase().rawQuery("SELECT COUNT(*), COALESCE(SUM(byte_size), 0) FROM records", null)) {
+        SQLiteDatabase db = getReadableDatabase();
+        long outboxCount;
+        long outboxBytes;
+        try (Cursor totals = db.rawQuery(
+                "SELECT COUNT(*), COALESCE(SUM(byte_size), 0) FROM records", null)) {
             totals.moveToFirst();
-            return totals.getInt(0) < MAX_RECORDS && totals.getLong(1) < MAX_BYTES;
+            outboxCount = totals.getLong(0);
+            outboxBytes = totals.getLong(1);
+        }
+        return hasCapacity(outboxCount, outboxBytes, databaseBytes(db));
+    }
+
+    static boolean hasCapacity(long outboxCount, long outboxBytes, long databaseBytes) {
+        return outboxCount < MAX_RECORDS && outboxBytes < MAX_BYTES
+                && databaseBytes < MAX_DATABASE_BYTES;
+    }
+
+    private static long databaseBytes(SQLiteDatabase db) {
+        long pages = 0;
+        long pageSize = 0;
+        try (Cursor count = db.rawQuery("PRAGMA page_count", null)) {
+            if (count.moveToFirst()) pages = count.getLong(0);
+        }
+        try (Cursor size = db.rawQuery("PRAGMA page_size", null)) {
+            if (size.moveToFirst()) pageSize = size.getLong(0);
+        }
+        return pages > 0 && pageSize > 0 ? pages * pageSize : 0;
+    }
+
+    static long retentionCutoff(String kind, long nowMs) {
+        if (kind == null || nowMs <= 0) throw new IllegalArgumentException("INVALID_RETENTION_WINDOW");
+        return switch (kind) {
+            case "heart_rate", "steps_interval", "spo2", "stress", "sleep_breath" ->
+                    nowMs - SHORT_RETENTION_MS;
+            case "steps_day", "sleep_interval", "sleep_stage" -> nowMs - LONG_RETENTION_MS;
+            case "sport_track" -> nowMs - SPORT_RETENTION_MS;
+            default -> Long.MIN_VALUE;
+        };
+    }
+
+    static boolean shouldPrune(long lastPruneAt, long nowMs) {
+        if (nowMs <= 0) return false;
+        return lastPruneAt <= 0 || nowMs < lastPruneAt || nowMs - lastPruneAt >= PRUNE_INTERVAL_MS;
+    }
+
+    /**
+     * Drops only expired measurements that are not waiting in the outbox. Revision rows stay for
+     * now because an outbox receipt may still need them; revisit that ledger separately.
+     */
+    public int pruneMeasurements() {
+        long now = System.currentTimeMillis();
+        SharedPreferences prefs = context.getSharedPreferences(PRUNE_PREFS, Context.MODE_PRIVATE);
+        if (!shouldPrune(prefs.getLong(PRUNE_AT, 0), now)) return 0;
+        synchronized (WRITE_LOCK) {
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+            try {
+                int removed = 0;
+                for (String kind : new String[] {"heart_rate", "steps_interval", "spo2", "stress",
+                        "sleep_breath", "steps_day", "sleep_interval", "sleep_stage", "sport_track"}) {
+                    long cutoff = retentionCutoff(kind, now);
+                    if (cutoff == Long.MIN_VALUE) continue;
+                    removed += db.delete("measurements",
+                            "kind=? AND end_ms<? AND NOT EXISTS ("
+                                    + "SELECT 1 FROM records WHERE records.account_hash=measurements.account_hash"
+                                    + " AND records.record_id=measurements.record_id)",
+                            new String[] {kind, Long.toString(cutoff)});
+                }
+                db.setTransactionSuccessful();
+                prefs.edit().putLong(PRUNE_AT, now).commit();
+                return removed;
+            } finally {
+                db.endTransaction();
+            }
         }
     }
 
