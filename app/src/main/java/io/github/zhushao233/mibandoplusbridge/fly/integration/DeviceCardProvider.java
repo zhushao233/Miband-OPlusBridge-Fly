@@ -41,8 +41,17 @@ public final class DeviceCardProvider extends ContentProvider {
 
     private void requireReader() {
         int uid = Binder.getCallingUid();
-        if (uid == Process.myUid() || uid == 0 || uid == 2000) return; // self, root, developer shell
-        if (!uidHas(uid, HOST) && !uidHas(uid, HEALTH)) throw new SecurityException("DEVICE_CARD_CALLER_NOT_AUTHORIZED");
+        if (!DeviceCardAccess.readerAllowed(uid, Process.myUid(), packageUid(HOST), packageUid(HEALTH))) {
+            throw new SecurityException("DEVICE_CARD_CALLER_NOT_AUTHORIZED");
+        }
+    }
+
+    private int packageUid(String packageName) {
+        try {
+            return getContext().getPackageManager().getPackageUid(packageName, 0);
+        } catch (Exception unavailable) {
+            return -1;
+        }
     }
 
     private void requireSyncCaller() {

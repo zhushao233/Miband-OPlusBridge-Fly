@@ -5,6 +5,20 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public final class DeviceCardProviderTest {
+    @Test public void onlySelfAndInstalledHostsMayReadTheCard() {
+        int self = 10123;
+        int space = 10124;
+        int health = 10125;
+        assertTrue(DeviceCardAccess.readerAllowed(self, self, space, health));
+        assertTrue(DeviceCardAccess.readerAllowed(space, self, space, health));
+        assertTrue(DeviceCardAccess.readerAllowed(health, self, space, health));
+        assertFalse(DeviceCardAccess.readerAllowed(0, self, space, health));
+        assertFalse(DeviceCardAccess.readerAllowed(2000, self, space, health));
+        assertFalse(DeviceCardAccess.readerAllowed(10126, self, space, health));
+        assertFalse(DeviceCardAccess.readerAllowed(10126, self, -1, -1));
+        assertFalse(DeviceCardAccess.readerAllowed(-1, self, -1, -1));
+    }
+
     @Test public void yieldOnlyAppliesToMatchingNonNegativeBootCount() {
         assertTrue(DeviceCardProvider.SpaceYield.shouldYield(true, 12, 12, 1_000L, 2_000L, 5_000L));
         assertFalse(DeviceCardProvider.SpaceYield.shouldYield(false, 12, 12, 1_000L, 2_000L, 5_000L));
