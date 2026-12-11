@@ -20,6 +20,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONObject;
 import io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog;
 
@@ -60,6 +61,8 @@ final class BleGattClient implements AutoCloseable {
     private final Object writeLock = new Object();
     private final LinkedBlockingQueue<PendingWrite> pendingWrites = new LinkedBlockingQueue<>();
     private final AtomicReference<PendingWrite> currentWrite = new AtomicReference<>();
+    private final AtomicLong writeIds = new AtomicLong();
+    private final BleWriteTracker writeTracker = new BleWriteTracker();
     private final BluetoothGattCharacteristic[] subscribe = new BluetoothGattCharacteristic[4];
     private BleNotifyQueue notifies;
     private byte[] previousNotification;
@@ -188,14 +191,17 @@ final class BleGattClient implements AutoCloseable {
     }
 
     private PendingWrite enqueue(BluetoothGattCharacteristic target, byte[] frame) throws Exception {
-        if (target == null || closed) throw new SppDiagnosticClient.Failure("BLE_DISCONNECTED");
-        PendingWrite op = new PendingWrite(target, frame);
+        String fatal = failure.get();
+        if (target == null || closed || fatal != null) {
+            throw new SppDiagnosticClient.Failure(fatal == null ? "BLE_DISCONNECTED" : fatal);
+        }
+        PendingWrite op = new PendingWrite(writeIds.incrementAndGet(), target, frame);
         pendingWrites.put(op);
         return op;
     }
 
     private void drainWrites() {
-        while (!closed) {
+        while (!closed && failure.get() == null) {
             PendingWrite op;
             try {
                 op = pendingWrites.take();
@@ -207,20 +213,30 @@ final class BleGattClient implements AutoCloseable {
                 op.finished.countDown();
                 continue;
             }
+            try {
+                writeTracker.begin(op.id, op.target.getUuid());
+            } catch (RuntimeException invalid) {
+                op.error = "BLE_WRITE_FAILED";
+                op.finished.countDown();
+                continue;
+            }
             currentWrite.set(op);
             try {
                 if (!submit(op)) op.error = "BLE_WRITE_FAILED";
                 else if (!op.finished.await(400, TimeUnit.MILLISECONDS)
                         && currentWrite.compareAndSet(op, null) && op.error == null) {
-                    // The callback missed its wait, so currentWrite is cleared. A late
-                    // onCharacteristicWrite no longer matches this operation, and the caller sees a failure. 
-                    op.error = "BLE_WRITE_FAILED";
-                    SessionLog.line(context, "ble write callback missing");
+                    // A late callback cannot be matched to an operation by the Android API.
+                    // Tear down this link so the next queued write cannot be mistaken for it.
+                    op.error = "BLE_WRITE_TIMEOUT";
+                    writeTracker.abandon(op.id);
+                    SessionLog.line(context, "ble write timeout");
+                    abortLink("BLE_WRITE_TIMEOUT");
                 }
             } catch (Exception error) {
                 op.error = error instanceof SppDiagnosticClient.Failure typed
                         ? typed.code : "BLE_WRITE_FAILED";
             } finally {
+                writeTracker.abandon(op.id);
                 currentWrite.compareAndSet(op, null);
                 op.finished.countDown();
             }
@@ -259,12 +275,14 @@ final class BleGattClient implements AutoCloseable {
     }
 
     private static final class PendingWrite {
+        final long id;
         final BluetoothGattCharacteristic target;
         final byte[] frame;
         final CountDownLatch finished = new CountDownLatch(1);
         volatile String error;
 
-        PendingWrite(BluetoothGattCharacteristic target, byte[] frame) {
+        PendingWrite(long id, BluetoothGattCharacteristic target, byte[] frame) {
+            this.id = id;
             this.target = target;
             this.frame = frame;
         }
@@ -375,8 +393,17 @@ final class BleGattClient implements AutoCloseable {
 
         @Override public void onCharacteristicWrite(BluetoothGatt gatt,
                 BluetoothGattCharacteristic characteristic, int status) {
-            PendingWrite op = currentWrite.getAndSet(null);
-            if (op == null) return;
+            PendingWrite op = currentWrite.get();
+            UUID callbackUuid = characteristic == null ? null : characteristic.getUuid();
+            if (op == null || !writeTracker.matches(op.id, callbackUuid)) {
+                SessionLog.line(context, "ble write stale");
+                return;
+            }
+            if (!currentWrite.compareAndSet(op, null)) {
+                SessionLog.line(context, "ble write stale");
+                return;
+            }
+            writeTracker.complete(op.id, callbackUuid);
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 SessionLog.line(context, "ble write status=" + status);
                 op.error = "BLE_WRITE_FAILED";
@@ -521,5 +548,17 @@ final class BleGattClient implements AutoCloseable {
         ready.countDown();
         // Wake a live read. Otherwise it sits out the rest of its poll after the link is already dead.
         incoming.offer(new Rx(new byte[0], false, false));
+    }
+
+    private void abortLink(String code) {
+        BluetoothGatt link = gatt;
+        gatt = null;
+        if (link != null) {
+            try { link.disconnect(); } catch (Exception ignored) {}
+            try { link.close(); } catch (Exception ignored) {}
+        }
+        fail(code);
+        failPending(code);
+        transportAcks.offer(new byte[0]);
     }
 }
