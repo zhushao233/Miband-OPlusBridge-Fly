@@ -36,6 +36,7 @@ import org.json.JSONObject;
 public final class BandDetailsActivity extends AppCompatActivity {
     private static final String OHEALTH = "com.heytap.health";
     private static final String KERNELSU = "me.weishu.kernelsu";
+    private static final String DEVICE_SPACE = "com.heytap.mydevices";
     private TextView name;
     private TextView connection;
     private TextView battery;
@@ -70,15 +71,26 @@ public final class BandDetailsActivity extends AppCompatActivity {
     };
 
     @Override public void onCreate(Bundle state) {
-        if (!panelRequest(getIntent())) setTheme(io.github.zhushao233.mibandoplusbridge.fly.R.style.Theme_OplusBand);
-        super.onCreate(state);
-        if (openNativePanelIfRequested()) return;
-        String requestedId = getIntent().getStringExtra("device_id");
-        if (requestedId != null && !requestedId.equals(
-                io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs.open(this, "band-state").getString("deviceId", ""))) {
+        String launchedFrom = getLaunchedFromPackage();
+        String calling = getCallingPackage();
+        boolean internalEntry = isInternalEntry(getIntent(), getPackageName());
+        if (!launchAllowed(launchedFrom, calling, getPackageName(), internalEntry)) {
+            io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
+                    "BAND_DETAILS_CALLER_REJECTED");
             finish();
             return;
         }
+        String boundId = io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs.open(this, "band-state")
+                .getString("deviceId", "");
+        if (!deviceIdAllowed(requestedDeviceId(getIntent()), boundId, internalEntry)) {
+            io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
+                    "BAND_DETAILS_DEVICE_REJECTED");
+            finish();
+            return;
+        }
+        if (!panelRequest(getIntent())) setTheme(io.github.zhushao233.mibandoplusbridge.fly.R.style.Theme_OplusBand);
+        super.onCreate(state);
+        if (openNativePanelIfRequested()) return;
         screen = BridgeScreen.attach(this, "设备详情", true);
         LinearLayout statusCard = screen.card();
         name = screen.title(statusCard, "小米手环");
@@ -455,6 +467,38 @@ public final class BandDetailsActivity extends AppCompatActivity {
 
     private static boolean panelRequest(Intent incoming) {
         return incoming != null && NativePanel.panelAction(incoming.getAction());
+    }
+
+    static boolean callerAllowed(String launchedFrom, String callingPackage, String selfPackage) {
+        String caller = launchedFrom != null && !launchedFrom.isBlank()
+                ? launchedFrom : callingPackage;
+        return selfPackage != null && caller != null
+                && (selfPackage.equals(caller) || DEVICE_SPACE.equals(caller));
+    }
+
+    static boolean launchAllowed(String launchedFrom, String callingPackage, String selfPackage,
+            boolean internalEntry) {
+        String caller = launchedFrom != null && !launchedFrom.isBlank()
+                ? launchedFrom : callingPackage;
+        if (caller == null || caller.isBlank()) return internalEntry;
+        return callerAllowed(launchedFrom, callingPackage, selfPackage);
+    }
+
+    static boolean deviceIdAllowed(String requestedId, String boundId, boolean internalEntry) {
+        if (requestedId == null || requestedId.isBlank()) return internalEntry;
+        return boundId != null && !boundId.isBlank() && requestedId.equals(boundId);
+    }
+
+    static boolean isInternalEntry(Intent intent, String selfPackage) {
+        if (intent == null || intent.getComponent() == null || selfPackage == null) return false;
+        return (selfPackage + ".integration.BandDetailsInternalActivity")
+                .equals(intent.getComponent().getClassName());
+    }
+
+    private static String requestedDeviceId(Intent intent) {
+        if (intent == null) return null;
+        String id = intent.getStringExtra("device_id");
+        return id == null ? intent.getStringExtra("key_device_id") : id;
     }
 
     private boolean openNativePanelIfRequested() {
