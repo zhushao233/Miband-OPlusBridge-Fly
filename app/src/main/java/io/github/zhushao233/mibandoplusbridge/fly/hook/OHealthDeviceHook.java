@@ -2573,10 +2573,12 @@ public final class OHealthDeviceHook {
             new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.ExecutorService ALLOWLIST =
             HookRuntime.worker("OplusBandAllowlist", 0);
+    /** Last successfully queried Health notification policy, read without touching Room. */
+    private static volatile AllowlistCache policyCache;
     /**
      * Policy pushes used to run on ALLOWLIST and wait with {@code Thread.sleep} for 0.5 to 5 seconds.
-     * Notification forwarding and the allowlist query share that thread, so one debounce held notifications
-     * for the same time. The delay now lives on this scheduler, and ALLOWLIST only forwards and queries.
+     * Notification forwarding and the allowlist refresh used to share that thread, so one debounce held
+     * notifications for the same time. The delay now lives on this scheduler, and ALLOWLIST only forwards.
      */
     private static final java.util.concurrent.ScheduledExecutorService POLICY = policyScheduler();
     private static final Map<String, Boolean> FORWARDED_EVENTS = new java.util.LinkedHashMap<>();
@@ -2861,52 +2863,24 @@ public final class OHealthDeviceHook {
         }
     }
     /**
-     * Null means the Health allowlist admits this package. A query timeout, an interrupt, and most
-     * exceptions also return null, so a failed lookup admits the package too.
-     * The Room query runs on {@code ALLOWLIST}, and the main thread waits here for the result.
+     * Null means the Health allowlist admits this package. A failed query or a missing snapshot also
+     * admits the package, so a Room problem cannot drop notifications.
+     * The notification path only reads the last policy snapshot. A missing or expired snapshot
+     * admits the notification and asks the policy worker to refresh it in the background.
      */
     private static String readAllowBlock(Object bean) {
-        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) return allowBlock(bean);
-        java.util.concurrent.atomic.AtomicReference<String> result = new java.util.concurrent.atomic.AtomicReference<>();
-        java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
-        ALLOWLIST.execute(() -> {
-            try {
-                result.set(allowBlock(bean));
-            } finally {
-                done.countDown();
-            }
-        });
-        try {
-            if (!done.await(1, java.util.concurrent.TimeUnit.SECONDS)) {
-                noteAllowlist("timeout");
-                return null;
-            }
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            noteAllowlist("thread");
-            return null;
-        }
-        return result.get();
+        String pkg = text(bean, "getPackageName");
+        AllowlistCache.Decision decision = AllowlistCache.evaluate(
+                policyCache, pkg, android.os.SystemClock.elapsedRealtime());
+        if (decision.refresh) requestPolicyRefresh();
+        return decision.block;
     }
 
-    private static String allowBlock(Object bean) {
-        try {
-            ClassLoader loader = bean.getClass().getClassLoader();
-            Object mainSwitch = roomSwitchStatus(loader, "main_switch");
-            if (!io.github.zhushao233.mibandoplusbridge.fly.notify.NotifySwitch.on(mainSwitch)) {
-                return "main_switch value=" + String.valueOf(mainSwitch);
-            }
-            String pkg = text(bean, "getPackageName");
-            Object appSwitch = roomSwitchStatus(loader, pkg);
-            boolean packageOn = io.github.zhushao233.mibandoplusbridge.fly.notify.NotifySwitch.on(appSwitch);
-            if (!packageOn) return "package value=" + String.valueOf(appSwitch);
-            return null;
-        } catch (Throwable unavailable) {
-            String kind = OHealthNotifyFilter.allowlistFailure(unavailable);
-            if (OHealthNotifyFilter.blocks(kind)) return kind;
-            noteAllowlist(kind);
-            return null;
+    private static void requestPolicyRefresh() {
+        synchronized (POLICY_LOCK) {
+            if (policyTask != null && !policyTask.isDone()) return;
         }
+        enqueuePolicy(policyGeneration.incrementAndGet(), 250L);
     }
 
     private static void installPolicyPush(ClassLoader loader) {
@@ -3067,6 +3041,8 @@ public final class OHealthDeviceHook {
             hostContext.getContentResolver().call(
                     io.github.zhushao233.mibandoplusbridge.fly.integration.HostNotifyProvider.URI,
                     "policySnapshot", null, extras);
+            policyCache = new AllowlistCache(main, screen, open, closed,
+                    android.os.SystemClock.elapsedRealtime());
             String pushed = "OHEALTH_POLICY_PUSH main=" + main + " screen=" + screen
                     + " open=" + open.size() + " closed=" + closed.size();
             HookRuntime.log(pushed);
@@ -3112,16 +3088,6 @@ public final class OHealthDeviceHook {
         } catch (RuntimeException failure) {
             return false;
         }
-    }
-
-    private static String lastAllowlist = "";
-
-    private static void noteAllowlist(String kind) {
-        String line = "OHEALTH_ALLOWLIST_UNAVAILABLE " + kind;
-        if (line.equals(lastAllowlist)) return;
-        lastAllowlist = line;
-        HookRuntime.log(line);
-        trace(line);
     }
 
     private static final java.util.HashMap<String, long[]> notifyDropSeen = new java.util.HashMap<>();
@@ -3181,11 +3147,6 @@ public final class OHealthDeviceHook {
                     "trace", null, extras);
         } catch (RuntimeException ignored) { }
     }
-
-    private static boolean hostAllows(Object bean) {
-        return allowBlock(bean) == null;
-    }
-
 
     private static String text(Object bean, String method) {
         Object value = XposedHelpers.callMethod(bean, method);
