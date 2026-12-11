@@ -886,7 +886,7 @@ public final class BandHistoryParserTest {
         byte[] complete = activity(new int[] {47}, new byte[1441 * 2]);
         assertEquals("INVALID_ACTIVITY_RECORD_COUNT", parser().parseFile(file(4, 0, complete)).parseStatus);
         byte[] truncated = activity(new int[] {47}, new byte[1441 * 2 + 1]);
-        assertThrows(IllegalArgumentException.class, () -> parser().parseFile(file(4, 0, truncated)));
+        assertEquals("INVALID_ACTIVITY_RECORD_COUNT", parser().parseFile(file(4, 0, truncated)).parseStatus);
         byte[] sleep = sleepBody(5, true);
         put16(sleep, 30, 0); // Two HR values with a semantically invalid zero interval.
         assertEquals("INVALID_SLEEP_SAMPLE_INTERVAL",
@@ -894,6 +894,26 @@ public final class BandHistoryParserTest {
         byte[] missingOxygen = Arrays.copyOf(sleep, 42);
         assertThrows(IllegalArgumentException.class,
                 () -> parser().parseFile(file(5, (8 << 2) | 1, missingOxygen)));
+    }
+
+    @Test public void emptyActivityDayParsesWithoutInventingMeasurements() throws Exception {
+        var result = parser().parseFile(file(4, 0, activity(new int[0], new byte[0])));
+        assertEquals("PARSED", result.parseStatus);
+        assertTrue(result.measurements.isEmpty());
+    }
+
+    @Test(timeout = 2000)
+    public void emptyActivityDayWithTrailingByteFailsQuickly() throws Exception {
+        var result = parser().parseFile(file(4, 0, activity(new int[0], new byte[] {0})));
+        assertEquals("INVALID_ACTIVITY_RECORD_COUNT", result.parseStatus);
+        assertTrue(result.measurements.isEmpty());
+    }
+
+    @Test public void activityDayWithMoreThan1440MinutesIsRejected() throws Exception {
+        byte[] body = activity(new int[] {47}, new byte[1441 * 2]);
+        var result = parser().parseFile(file(4, 0, body));
+        assertEquals("INVALID_ACTIVITY_RECORD_COUNT", result.parseStatus);
+        assertTrue(result.measurements.isEmpty());
     }
 
     private static BandHistoryParser parser() throws Exception {

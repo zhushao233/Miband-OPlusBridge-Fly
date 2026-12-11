@@ -166,8 +166,7 @@ public final class BandHistoryParser {
         int base = headerBytes * 8 - 1;
         List<Measurement> records = new ArrayList<>();
         long firstMinute = seconds / 60 * MINUTE_MS;
-        boolean tooManyRecords = false;
-        for (int index = 0; cursor.remaining() > 0; index++) {
+        for (int index = 0; index < 1440 && cursor.remaining() > 0; index++) {
             long minute = firstMinute + index * MINUTE_MS;
             int steps = flag(validity, base) ? cursor.uint(2) : 0;
             Integer minuteCalories = null;
@@ -189,10 +188,6 @@ public final class BandHistoryParser {
                 if (flag(validity, base - 36)) cursor.skip(2);
                 if (flag(validity, base - 40)) cursor.skip(2);
             }
-            if (index >= 1440) {
-                tooManyRecords = true;
-                continue;
-            }
             if (flag(validity, base) && flag(validity, base - 3)) {
                 records.add(measurement("steps_interval", minute, minute + MINUTE_MS,
                         steps & 0x3fff, timezone, "continuous", false, minuteCalories, minuteDistance, null));
@@ -205,7 +200,7 @@ public final class BandHistoryParser {
                 addMetric(records, "stress", minute, stress, timezone, "continuous");
             }
         }
-        if (tooManyRecords) throw new SemanticException("INVALID_ACTIVITY_RECORD_COUNT");
+        if (cursor.remaining() > 0) throw new SemanticException("INVALID_ACTIVITY_RECORD_COUNT");
         return records;
     }
 
