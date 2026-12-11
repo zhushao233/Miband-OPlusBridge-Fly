@@ -7,20 +7,20 @@ import io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog;
 import android.content.pm.PackageManager;
 import android.os.UserManager;
 import io.github.zhushao233.mibandoplusbridge.fly.HostIdentity;
+import io.github.zhushao233.mibandoplusbridge.fly.protocol.SppDiagnosticClient;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * Connection ownership touches only fixed package names, and it can hand the band back to the official app.
  * Shell commands are assembled in this class.
  *
- * <p>{@link #beginNativeSession()} holds the {@code GATE} read lock for the whole SPP session.
- * {@link #takeOver()} waits for the write lock, and the write lock waits for that read lock, so calling
- * takeover while the session lock is held deadlocks. End the session with {@link #endNativeSession()} first.</p>
+ * <p>{@link #beginNativeSession()} protects the SPP handshake and live loop. Blocking socket writes
+ * only snapshot the generation and release the read lock before IO; {@link #takeOver()} closes the
+ * old link and takes the write lock with a bounded wait.</p>
  */
 public final class OwnershipController {
     private static final String BRIDGE = "io.github.zhushao233.mibandoplusbridge.fly";
@@ -32,12 +32,14 @@ public final class OwnershipController {
      * Bytes still waiting at this limit mean the list is incomplete.
      */
     static final int MAX_WHITELIST_OUTPUT = 256 * 1024;
-    private static final ReentrantReadWriteLock GATE = new ReentrantReadWriteLock(true);
+    private static final OwnershipGate GATE = new OwnershipGate();
+    private static final long GATE_WAIT_SECONDS = 5;
     private final Context context;
     private final LocalPrefs state;
 
-    public static void beginNativeSession() { GATE.readLock().lock(); }
-    public static void endNativeSession() { GATE.readLock().unlock(); }
+    public static void beginNativeSession() { GATE.beginRead(); }
+    public static void endNativeSession() { GATE.endRead(); }
+    public static long ownershipGeneration() { return GATE.generation(); }
 
     public static final class Failure extends Exception {
         public final String code;
@@ -67,8 +69,10 @@ public final class OwnershipController {
     }
 
     public synchronized void takeOver() throws Failure {
-        GATE.writeLock().lock();
+        SppDiagnosticClient.stopAll();
+        if (!lockGate()) throw new Failure("OWNERSHIP_BUSY");
         try {
+        GATE.invalidate();
         requireUnlocked();
         if (!HostIdentity.installed(context, HostIdentity.MI_PACKAGE)) throw new Failure("HOST_VERSION_UNSUPPORTED");
         requireRoot();
@@ -105,14 +109,16 @@ public final class OwnershipController {
             throw error;
         }
         } finally {
-            GATE.writeLock().unlock();
+            GATE.endWrite();
         }
     }
 
     public synchronized void restoreOfficial() throws Failure {
-        GATE.writeLock().lock();
-        try {
         if (!state.getBoolean("ownsDisable", false) && !state.getBoolean("transitionPending", false)) return;
+        SppDiagnosticClient.stopAll();
+        if (!lockGate()) throw new Failure("OWNERSHIP_BUSY");
+        try {
+        GATE.invalidate();
         requireRoot();
         int original = state.getInt("originalEnabled", -1);
         if (original != 0 && original != 1) throw new Failure("ORIGINAL_STATE_UNKNOWN");
@@ -133,19 +139,30 @@ public final class OwnershipController {
         // the official app that would be a fight the user did not ask for.
         RootFreezeGuard.stop(context);
         } finally {
-            GATE.writeLock().unlock();
+            GATE.endWrite();
         }
     }
 
     public synchronized boolean restoreIfModuleInvalid() throws Failure {
-        GATE.writeLock().lock();
-        try {
         if (!state.getBoolean("ownsDisable", false) && !state.getBoolean("transitionPending", false)) return false;
         if (nativeReady()) return false;
+        SppDiagnosticClient.stopAll();
+        if (!lockGate()) throw new Failure("OWNERSHIP_BUSY");
+        try {
+        GATE.invalidate();
         restoreOfficial();
         return true;
         } finally {
-            GATE.writeLock().unlock();
+            GATE.endWrite();
+        }
+    }
+
+    private static boolean lockGate() throws Failure {
+        try {
+            return GATE.tryWrite(TimeUnit.SECONDS.toMillis(GATE_WAIT_SECONDS));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
         }
     }
 

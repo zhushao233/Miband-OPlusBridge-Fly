@@ -63,7 +63,6 @@ public final class SppDiagnosticClient implements AutoCloseable {
     /** The on-wire header is two bytes. The CCM nonce includes this counter and the session key, so counting from 1 again after 0xffff repeats a nonce. */
     private volatile boolean closed;
     private volatile boolean timedOut;
-    private boolean nativeReadyConfirmed;
     private volatile String linkStop;
     private final java.util.concurrent.atomic.AtomicReference<String> closeReason =
             new java.util.concurrent.atomic.AtomicReference<>("caller-close");
@@ -411,6 +410,12 @@ public final class SppDiagnosticClient implements AutoCloseable {
             Thread.currentThread().interrupt();
             return false;
         }
+    }
+
+    /** Invalidates the live link without waiting; ownership changes then take the gate with a timeout. */
+    public static void stopAll() {
+        SppDiagnosticClient current = ACTIVE.get();
+        if (current != null) current.close();
     }
 
     public Result run() throws Exception { return run(null, false); }
@@ -958,20 +963,12 @@ public final class SppDiagnosticClient implements AutoCloseable {
      * routing signal; inbound voice frames must be selected by their channel.
      */
     private void writeLiveAivs(int sequence, byte[] payload) throws Exception {
-        boolean sessionOwned = false;
         try {
             if (closed) throw new Failure("CANCELLED");
             if (framing != 0) throw new Failure("AIVS_REQUIRES_SPP_V2");
             if (!authenticated) throw new Failure("ENCRYPTION_STATE_MISMATCH");
             int plainLength = payload.length;
-            OwnershipController.beginNativeSession();
-            sessionOwned = true;
-            if (!nativeReadyConfirmed) {
-                if (!new OwnershipController(context).nativeReady()) {
-                    throw new Failure("NATIVE_OWNERSHIP_LOST");
-                }
-                nativeReadyConfirmed = true;
-            }
+            long ownership = beginOwnershipWrite();
             byte[] cipher = session.encryptV2(payload);
             if (!commandFitsPayloadLimit(framing, cipher.length, peerPayloadLimit)) {
                 throw new Failure("AIVS_EXCEEDS_NEGOTIATED_SIZE");
@@ -980,6 +977,7 @@ public final class SppDiagnosticClient implements AutoCloseable {
                     + " wire=" + cipher.length);
             sendFrame(SppV2Codec.dataFrame(sequence, SppV2Codec.CHANNEL_PROTOBUF,
                     SppV2Codec.OPCODE_ENCRYPTED, cipher));
+            finishOwnershipWrite(ownership);
             // AIVS business type 101 is fire-and-forget on the official path. A completed
             // encrypted SPP write is the end of the instruction; the queue keeps the raw
             // sequence retired so its late transport ACK cannot confirm a later command.
@@ -998,8 +996,6 @@ public final class SppDiagnosticClient implements AutoCloseable {
                     + " seq=" + sequence);
             if (failure instanceof Failure) throw failure;
             throw new Failure(code);
-        } finally {
-            if (sessionOwned) OwnershipController.endNativeSession();
         }
     }
 
@@ -1022,96 +1018,111 @@ public final class SppDiagnosticClient implements AutoCloseable {
         }
         byte[] bytes = command.toByteArray();
         int plainLength = bytes.length;
-        OwnershipController.beginNativeSession();
-        try {
-            if (!new OwnershipController(context).nativeReady()) throw new Failure("NATIVE_OWNERSHIP_LOST");
-            if (framing == 2) {
-                int counter = 0;
-                if (authenticated) {
-                    counter = takeV1Counter();
-                    bytes = session.encryptV1(bytes, counter);
-                }
-                // BLE V1 carries complete commands through MTU-sized chunks. The 512-byte
-                // notification budget applies to notification construction; the codec validates
-                // the chunk count for larger commands such as daily and hourly forecasts.
-                if (!commandFitsPayloadLimit(framing, bytes.length, peerPayloadLimit)) {
-                    throw new Failure("COMMAND_EXCEEDS_NEGOTIATED_SIZE");
-                }
-                SessionLog.trace(context, "tx ble type=" + command.getType() + " subtype=" + command.getSubtype()
-                        + " auth=" + authenticated + " counter=" + counter
-                        + " plain=" + plainLength + " cipher=" + bytes.length);
-                ble.write(bytes, authenticated, counter);
-                return;
+        long ownership = beginOwnershipWrite();
+        if (framing == 2) {
+            int counter = 0;
+            if (authenticated) {
+                counter = takeV1Counter();
+                bytes = session.encryptV1(bytes, counter);
             }
-            if (framing == 1) {
-                int dataType = SppV1Codec.DATA_PLAIN;
-                int counter = 0;
-                if (!authenticated && command.getType() == 1 && command.getSubtype() >= 17) {
-                    dataType = SppV1Codec.DATA_AUTH;
-                } else if (authenticated) {
-                    dataType = SppV1Codec.DATA_ENCRYPTED;
-                    counter = takeV1Counter();
-                    bytes = SppV1Codec.sealEncrypted(counter, session.encryptV1(bytes, counter));
-                }
-                if (!commandFitsPayloadLimit(framing, bytes.length, peerPayloadLimit)) {
-                    throw new Failure("COMMAND_EXCEEDS_NEGOTIATED_SIZE");
-                }
-                SessionLog.trace(context, "tx spp1 type=" + command.getType() + " subtype=" + command.getSubtype()
-                        + " dataType=" + dataType + " counter=" + counter
-                        + " plain=" + plainLength + " wire=" + bytes.length);
-                synchronized (writeLock) {
-                    output.write(SppV1Codec.encode(SppV1Codec.protobuf(sequence, dataType, bytes)));
-                    output.flush();
-                }
-                return;
-            }
-            if (authenticated) bytes = session.encryptV2(bytes);
+            // BLE V1 carries complete commands through MTU-sized chunks. The 512-byte
+            // notification budget applies to notification construction; the codec validates
+            // the chunk count for larger commands such as daily and hourly forecasts.
             if (!commandFitsPayloadLimit(framing, bytes.length, peerPayloadLimit)) {
                 throw new Failure("COMMAND_EXCEEDS_NEGOTIATED_SIZE");
             }
-            SessionLog.trace(context, "tx spp2 type=" + command.getType() + " subtype=" + command.getSubtype()
-                    + " auth=" + authenticated + " plain=" + plainLength + " wire=" + bytes.length);
-            synchronized (writeLock) {
-                sendFrame(SppV2Codec.dataFrame(sequence, SppV2Codec.CHANNEL_PROTOBUF,
-                        authenticated ? SppV2Codec.OPCODE_ENCRYPTED : SppV2Codec.OPCODE_PLAINTEXT, bytes));
+            SessionLog.trace(context, "tx ble type=" + command.getType() + " subtype=" + command.getSubtype()
+                    + " auth=" + authenticated + " counter=" + counter
+                    + " plain=" + plainLength + " cipher=" + bytes.length);
+            ble.write(bytes, authenticated, counter);
+            finishOwnershipWrite(ownership);
+            return;
+        }
+        if (framing == 1) {
+            int dataType = SppV1Codec.DATA_PLAIN;
+            int counter = 0;
+            if (!authenticated && command.getType() == 1 && command.getSubtype() >= 17) {
+                dataType = SppV1Codec.DATA_AUTH;
+            } else if (authenticated) {
+                dataType = SppV1Codec.DATA_ENCRYPTED;
+                counter = takeV1Counter();
+                bytes = SppV1Codec.sealEncrypted(counter, session.encryptV1(bytes, counter));
             }
+            if (!commandFitsPayloadLimit(framing, bytes.length, peerPayloadLimit)) {
+                throw new Failure("COMMAND_EXCEEDS_NEGOTIATED_SIZE");
+            }
+            SessionLog.trace(context, "tx spp1 type=" + command.getType() + " subtype=" + command.getSubtype()
+                    + " dataType=" + dataType + " counter=" + counter
+                    + " plain=" + plainLength + " wire=" + bytes.length);
+            synchronized (writeLock) {
+                output.write(SppV1Codec.encode(SppV1Codec.protobuf(sequence, dataType, bytes)));
+                output.flush();
+            }
+            finishOwnershipWrite(ownership);
+            return;
+        }
+        if (authenticated) bytes = session.encryptV2(bytes);
+        if (!commandFitsPayloadLimit(framing, bytes.length, peerPayloadLimit)) {
+            throw new Failure("COMMAND_EXCEEDS_NEGOTIATED_SIZE");
+        }
+        SessionLog.trace(context, "tx spp2 type=" + command.getType() + " subtype=" + command.getSubtype()
+                + " auth=" + authenticated + " plain=" + plainLength + " wire=" + bytes.length);
+        synchronized (writeLock) {
+            sendFrame(SppV2Codec.dataFrame(sequence, SppV2Codec.CHANNEL_PROTOBUF,
+                    authenticated ? SppV2Codec.OPCODE_ENCRYPTED : SppV2Codec.OPCODE_PLAINTEXT, bytes));
+        }
+        finishOwnershipWrite(ownership);
+    }
+
+    /** SPP data channel is plaintext. BLE reuses the command characteristic framing on the upload characteristic. */
+    private void writeIconChunk(int sequence, byte[] chunk) throws Exception {
+        long ownership = beginOwnershipWrite();
+        if (framing == 2) {
+            int counter = 0;
+            byte[] body = chunk;
+            if (authenticated) {
+                counter = takeV1Counter();
+                body = session.encryptV1(chunk, counter);
+            }
+            SessionLog.trace(context, "tx ble icon part bytes=" + chunk.length + " counter=" + counter);
+            ble.writeUpload(body, authenticated, counter);
+            finishOwnershipWrite(ownership);
+            return;
+        }
+        if (chunk.length + 2 > peerPayloadLimit) throw new Failure("ICON_CHUNK");
+        if (framing == 1) {
+            SessionLog.trace(context, "tx spp1 icon part bytes=" + chunk.length);
+            synchronized (writeLock) {
+                output.write(SppV1Codec.encode(new SppV1Codec.Packet(
+                        SppV1Codec.CHANNEL_MASS, true, false, SppV1Codec.OPCODE_SEND,
+                        sequence, SppV1Codec.DATA_PLAIN, chunk)));
+                output.flush();
+            }
+            finishOwnershipWrite(ownership);
+            return;
+        }
+        SessionLog.trace(context, "tx spp2 icon part bytes=" + chunk.length);
+        sendFrame(SppV2Codec.dataFrame(sequence, SppV2Codec.CHANNEL_DATA,
+                SppV2Codec.OPCODE_PLAINTEXT, chunk));
+        finishOwnershipWrite(ownership);
+    }
+
+    private long beginOwnershipWrite() throws Exception {
+        OwnershipController.beginNativeSession();
+        try {
+            if (!new OwnershipController(context).nativeReady()) {
+                throw new Failure("NATIVE_OWNERSHIP_LOST");
+            }
+            return OwnershipController.ownershipGeneration();
         } finally {
             OwnershipController.endNativeSession();
         }
     }
 
-    /** SPP data channel is plaintext. BLE reuses the command characteristic framing on the upload characteristic. */
-    private void writeIconChunk(int sequence, byte[] chunk) throws Exception {
-        OwnershipController.beginNativeSession();
-        try {
-            if (!new OwnershipController(context).nativeReady()) throw new Failure("NATIVE_OWNERSHIP_LOST");
-            if (framing == 2) {
-                int counter = 0;
-                byte[] body = chunk;
-                if (authenticated) {
-                    counter = takeV1Counter();
-                    body = session.encryptV1(chunk, counter);
-                }
-                SessionLog.trace(context, "tx ble icon part bytes=" + chunk.length + " counter=" + counter);
-                ble.writeUpload(body, authenticated, counter);
-                return;
-            }
-            if (chunk.length + 2 > peerPayloadLimit) throw new Failure("ICON_CHUNK");
-            if (framing == 1) {
-                SessionLog.trace(context, "tx spp1 icon part bytes=" + chunk.length);
-                synchronized (writeLock) {
-                    output.write(SppV1Codec.encode(new SppV1Codec.Packet(
-                            SppV1Codec.CHANNEL_MASS, true, false, SppV1Codec.OPCODE_SEND,
-                            sequence, SppV1Codec.DATA_PLAIN, chunk)));
-                    output.flush();
-                }
-                return;
-            }
-            SessionLog.trace(context, "tx spp2 icon part bytes=" + chunk.length);
-            sendFrame(SppV2Codec.dataFrame(sequence, SppV2Codec.CHANNEL_DATA,
-                    SppV2Codec.OPCODE_PLAINTEXT, chunk));
-        } finally {
-            OwnershipController.endNativeSession();
+    private void finishOwnershipWrite(long generation) throws Failure {
+        if (closed) throw new Failure("CANCELLED");
+        if (OwnershipController.ownershipGeneration() != generation) {
+            throw new Failure("NATIVE_OWNERSHIP_LOST");
         }
     }
 
