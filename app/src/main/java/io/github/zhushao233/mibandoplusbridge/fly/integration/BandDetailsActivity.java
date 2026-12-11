@@ -43,6 +43,8 @@ public final class BandDetailsActivity extends AppCompatActivity {
     private TextView updated;
     private TextView history;
     private TextView sleepFragments;
+    private com.hchen.himiuix.MiuixBasicView accountProposalRow;
+    private String proposedAccountFingerprint;
     private TextView saved;
     private BridgeScreen.ActionRow next;
     private LinearLayout stepReviews;
@@ -142,6 +144,9 @@ public final class BandDetailsActivity extends AppCompatActivity {
                 "手环时间已同步"));
         screen.navRow(links, "打开 OPPO 健康", () -> openPackage(OHEALTH));
         screen.navRow(links, "打开 KernelSU", () -> openPackage(KERNELSU));
+        accountProposalRow = screen.navRow(links, "确认健康账号", this::confirmAccountProposal);
+        accountProposalRow.setSummary("检测到新的 OHealth 账号，确认后健康记录才会写入该账号。");
+        accountProposalRow.setVisibility(View.GONE);
         stepReviews = screen.card();
         stepReviews.setVisibility(View.GONE);
         screen.heading("已保存历史");
@@ -195,6 +200,61 @@ public final class BandDetailsActivity extends AppCompatActivity {
         }));
     }
 
+    private void loadAccountProposal() {
+        if (accountProposalRow == null || isFinishing() || isDestroyed()) return;
+        reader.execute(() -> {
+            String fingerprint = null;
+            try {
+                Bundle result = getContentResolver().call(HealthQueueProvider.URI, "status", null, null);
+                if (result != null) fingerprint = result.getString("proposedFingerprintFull");
+            } catch (RuntimeException ignored) {
+            }
+            String shown = fingerprint;
+            main.post(() -> {
+                if (isFinishing() || isDestroyed() || accountProposalRow == null) return;
+                proposedAccountFingerprint = shown;
+                accountProposalRow.setVisibility(shown == null ? View.GONE : View.VISIBLE);
+            });
+        });
+    }
+
+    private void confirmAccountProposal() {
+        String fingerprint = proposedAccountFingerprint;
+        if (fingerprint == null || fingerprint.isBlank()) return;
+        new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle("切换到新账号？")
+                .setMessage("确认后，健康记录会写入新账号。旧账号的排队记录和已保存测量仍保留在本机。")
+                .setNegativeButton("稍后", null)
+                .setPositiveButton("确认切换", (dialog, which) -> approveAccountProposal(fingerprint))
+                .show();
+    }
+
+    private void approveAccountProposal(String fingerprint) {
+        reader.execute(() -> {
+            String message;
+            try {
+                Bundle extras = new Bundle();
+                extras.putString("expectedFingerprint", fingerprint);
+                extras.putBoolean("userConfirmed", true);
+                Bundle result = getContentResolver().call(
+                        HealthQueueProvider.URI, "confirmProposedAccount", null, extras);
+                if (result == null || !"HEALTH_ACCOUNT_CONFIRMED".equals(result.getString("status"))) {
+                    throw new IllegalStateException("ACCOUNT_CONFIRMATION_PENDING");
+                }
+                message = "账号已确认，健康记录将写入新账号。";
+            } catch (RuntimeException changed) {
+                message = "账号提议已更新，重新打开本页后再确认。";
+            }
+            String feedback = message;
+            main.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                Toast.makeText(this, feedback, Toast.LENGTH_LONG).show();
+                loadAccountProposal();
+                refresh();
+            });
+        });
+    }
+
     @Override protected void onResume() {
         super.onResume();
         if (connection == null) return;
@@ -206,6 +266,7 @@ public final class BandDetailsActivity extends AppCompatActivity {
         loadHistory(true);
         loadSleepFragments();
         loadStepReviews();
+        loadAccountProposal();
         Thread starter = new Thread(this::ensureLink, "OplusBandDetailsStart");
         starter.setDaemon(true);
         starter.start();

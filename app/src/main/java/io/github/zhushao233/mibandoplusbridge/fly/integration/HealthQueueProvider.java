@@ -166,10 +166,14 @@ public final class HealthQueueProvider extends ContentProvider {
                         || "com.heytap.health".equals(account)) {
                     return status(store.accountState());
                 }
-                // First import from the real host account; this is the only non-interactive path.
-                store.confirmAccountHash(HealthRecordStore.hashAccount(account));
+                String adopted = store.adoptAccount(account);
+                if ("ACCOUNT_PROPOSAL_REQUIRED".equals(adopted)) {
+                    proposedFingerprint = HealthRecordStore.hashAccount(account);
+                    proposedAtMs = SystemClock.elapsedRealtime();
+                    return proposalStatus();
+                }
                 notifyRecordsChanged();
-                return status("HEALTH_ACCOUNT_CONFIRMED");
+                return status(adopted);
             }
             case "proposeAccount": {
                 if (self || extras == null) throw new SecurityException("OHEALTH_CALLER_REQUIRED");
@@ -220,13 +224,7 @@ public final class HealthQueueProvider extends ContentProvider {
             case "status": {
                 requireSelf(self);
                 Bundle result = status(store.accountState());
-                if (proposedFingerprint != null
-                        && !proposedFingerprint.equals(store.confirmedAccountHash())
-                        && SystemClock.elapsedRealtime() - proposedAtMs <= 300_000) {
-                    result.putString("proposedFingerprintFull", proposedFingerprint);
-                    result.putString("proposedFingerprint", proposedFingerprint.substring(0, 12));
-                    result.putLong("proposedRemainingMs", 300_000 - (SystemClock.elapsedRealtime() - proposedAtMs));
-                }
+                appendProposal(result, store.confirmedAccountHash(), SystemClock.elapsedRealtime());
                 return result;
             }
             case "ack": {
@@ -392,6 +390,23 @@ public final class HealthQueueProvider extends ContentProvider {
         result.putString("status", code);
         result.putInt("pendingCount", store.count());
         return result;
+    }
+
+    private Bundle proposalStatus() {
+        Bundle result = status("ACCOUNT_PROPOSAL_REQUIRED");
+        appendProposal(result, store.confirmedAccountHash(), SystemClock.elapsedRealtime());
+        return result;
+    }
+
+    private void appendProposal(Bundle result, String confirmed, long now) {
+        if (proposedFingerprint == null || proposedFingerprint.equals(confirmed)
+                || proposedAtMs <= 0 || now < proposedAtMs
+                || now - proposedAtMs > HealthRecordStore.ACCOUNT_PROPOSAL_TTL_MS) {
+            return;
+        }
+        result.putString("proposedFingerprintFull", proposedFingerprint);
+        result.putString("proposedFingerprint", proposedFingerprint.substring(0, 12));
+        result.putLong("proposedRemainingMs", HealthRecordStore.ACCOUNT_PROPOSAL_TTL_MS - (now - proposedAtMs));
     }
 
     private static String account(Bundle extras) {

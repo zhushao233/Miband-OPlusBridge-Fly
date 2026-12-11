@@ -69,6 +69,14 @@ public final class HealthRecordStoreTest {
         assertFalse(HealthRecordStore.accountHashMatches("abc", null));
     }
 
+    @Test public void adoptionOnlyBindsTheFirstAccountOrTheSameAccount() {
+        String confirmed = "a".repeat(64);
+        String other = "b".repeat(64);
+        assertEquals("HEALTH_ACCOUNT_CONFIRMED", HealthRecordStore.adoptDecision(null, confirmed));
+        assertEquals("HEALTH_ACCOUNT_CONFIRMED", HealthRecordStore.adoptDecision(confirmed, confirmed));
+        assertEquals("ACCOUNT_PROPOSAL_REQUIRED", HealthRecordStore.adoptDecision(confirmed, other));
+    }
+
     @Test public void accountProposalRequiresUserConfirmationAndAFreshFingerprint() {
         long now = 1_800_000_000_000L;
         String proposed = "a".repeat(64);

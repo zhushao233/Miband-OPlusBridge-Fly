@@ -34,7 +34,7 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
     static final long LONG_RETENTION_MS = 730L * 24 * 60 * 60 * 1000;
     static final long SPORT_RETENTION_MS = 365L * 24 * 60 * 60 * 1000;
     static final long PRUNE_INTERVAL_MS = 24L * 60 * 60 * 1000;
-    static final long ACCOUNT_PROPOSAL_TTL_MS = 300_000L;
+    public static final long ACCOUNT_PROPOSAL_TTL_MS = 300_000L;
     private static final String PRUNE_PREFS = "health-record-maintenance";
     private static final String PRUNE_AT = "last_prune_ms";
     /** Serializes write transactions across independent helper instances in the same process. */
@@ -189,6 +189,27 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
                 db.endTransaction();
             }
         }
+    }
+
+    /**
+     * First import may bind the real host account. Once a binding exists, a different account is
+     * only proposed; the caller must obtain explicit user confirmation before switching.
+     */
+    public String adoptAccount(String account) {
+        String hash = hashAccount(account);
+        synchronized (WRITE_LOCK) {
+            String confirmed = confirmedAccountHash();
+            String decision = adoptDecision(confirmed, hash);
+            if (!"HEALTH_ACCOUNT_CONFIRMED".equals(decision)) return decision;
+            confirmAccountHash(hash);
+            return decision;
+        }
+    }
+
+    static String adoptDecision(String confirmedHash, String candidateHash) {
+        if (candidateHash == null) throw new IllegalArgumentException("ACCOUNT_HASH_INVALID");
+        return confirmedHash == null || confirmedHash.equals(candidateHash)
+                ? "HEALTH_ACCOUNT_CONFIRMED" : "ACCOUNT_PROPOSAL_REQUIRED";
     }
 
     public String accountState() {

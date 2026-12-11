@@ -991,7 +991,15 @@ public final class OHealthHealthImportHook {
         try {
             Bundle data = new Bundle();
             data.putString("account", account);
-            context.getContentResolver().call(HealthQueueProvider.URI, "adoptAccount", null, data);
+            Bundle result = context.getContentResolver().call(
+                    HealthQueueProvider.URI, "adoptAccount", null, data);
+            String state = result == null ? null : result.getString("status");
+            if ("ACCOUNT_PROPOSAL_REQUIRED".equals(state)) {
+                HookRuntime.log("OHEALTH_ACCOUNT_PROPOSAL_PENDING");
+                OHealthDeviceHook.traceLine(context, "OHEALTH_ACCOUNT_PROPOSAL_PENDING");
+            } else if (!"HEALTH_ACCOUNT_CONFIRMED".equals(state)) {
+                HookRuntime.log("OHEALTH_ACCOUNT_ADOPT_STATUS " + state);
+            }
             request();
         } catch (Throwable ignored) {
             HookRuntime.log("OHEALTH_ACCOUNT_ADOPT_FAILED");
