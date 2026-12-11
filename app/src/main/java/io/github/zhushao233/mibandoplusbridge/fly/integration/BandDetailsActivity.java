@@ -92,6 +92,10 @@ public final class BandDetailsActivity extends AppCompatActivity {
             finish();
             return;
         }
+        io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
+                "BAND_DETAILS_ENTRY caller=" + resolvedCaller(launchedFrom, calling)
+                        + " internal=" + internalEntry + " host=" + verifiedHost
+                        + " deviceIdPresent=" + (requestedId != null && !requestedId.isBlank()));
         if ((requestedId == null || requestedId.isBlank())
                 && boundId != null && !boundId.isBlank()) {
             getIntent().putExtra("device_id", boundId);
