@@ -247,22 +247,6 @@ final class OHealthSleepWriter {
             if (derived.dayOwnedByOther(dayStats, day.date(), device, previous)) return "other-device";
         }
 
-        if (!queued.equals(device)) {
-            for (OHealthSleepPlan.Night night : day.nights()) {
-                try {
-                    host.deleteRows(api, TABLE_SLEEP, account, queued, night.fallAsleepMs(), night.wakeMs());
-                } catch (Exception ignored) {
-                    HookRuntime.log("OHEALTH_SLEEP_PREVIOUS_DEVICE_KEPT date=" + day.date());
-                }
-                if (breathClass != null) {
-                    try {
-                        host.deleteRows(api, TABLE_BREATH_RATE, account, queued, night.fallAsleepMs(), night.wakeMs());
-                    } catch (Exception ignored) {
-                    }
-                }
-            }
-        }
-
         OHealthSleepPlan.Night hrSession = day.mainSession() != null ? day.mainSession()
                 : day.nights().stream().max(Comparator.comparingLong(OHealthSleepPlan.Night::sleepMinutes)).orElse(null);
 
@@ -270,6 +254,21 @@ final class OHealthSleepWriter {
         for (OHealthSleepPlan.Night night : day.nights()) {
             boolean segmentsUpdated = writeSessionSegments(api, account, device, night);
             if (segmentsUpdated) anyUpdated = true;
+            if (!queued.equals(device)) {
+                // Legacy rows may only disappear after the current device id has a verified night.
+                try {
+                    host.deleteRows(api, TABLE_SLEEP, account, queued, night.fallAsleepMs(), night.wakeMs());
+                } catch (Exception ignored) {
+                    HookRuntime.log("OHEALTH_SLEEP_PREVIOUS_DEVICE_KEPT date=" + day.date());
+                }
+                if (breathClass != null) {
+                    try {
+                        host.deleteRows(api, TABLE_BREATH_RATE, account, queued,
+                                night.fallAsleepMs(), night.wakeMs());
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
 
             boolean nightUpdated = segmentsUpdated;
             if (derived != null || breathClass != null) {
@@ -337,46 +336,106 @@ final class OHealthSleepWriter {
 
     private boolean writeSessionSegments(Object api, String account, String device,
             OHealthSleepPlan.Night night) throws Exception {
-        List<?> existing = host.readRows(api, account, TABLE_SLEEP, device, night.dayStartMs(),
+        List<?> existingRows = host.readRows(api, account, TABLE_SLEEP, device, night.dayStartMs(),
                 night.dayEndMs(), 0, true);
         List<OHealthSleepPlan.Segment> segments = minuteRows(night.segments());
-        if (segmentsMatch(existing, device, segments, night)) return false;
-        // Delete only this session. A nap later the same day stays in the table.
-        host.deleteRows(api, TABLE_SLEEP, account, device, night.fallAsleepMs(), night.wakeMs());
+        RewritePlan plan = planSleepRewrite(sessionRows(existingRows, device, night), segments);
+        if (plan.insert.isEmpty() && plan.delete.isEmpty()) return false;
+
+        // The old rows stay until every new row is present. A failed insert leaves the night intact.
+        insertSegments(api, account, device, plan.insert);
+        List<?> written = host.readRows(api, account, TABLE_SLEEP, device, night.dayStartMs(),
+                night.dayEndMs(), 0, true);
+        RewritePlan verified = planSleepRewrite(sessionRows(written, device, night), segments);
+        if (!verified.insert.isEmpty()) {
+            throw new IllegalStateException("SLEEP_SEGMENT_UNCONFIRMED rows=" + written.size()
+                    + " want=" + segments.size());
+        }
+        for (OHealthSleepPlan.Segment stale : plan.delete) {
+            // A changed minute keeps the same host primary key. The insert above replaces it.
+            if (startsWith(segments, stale.startMs())) continue;
+            host.deleteRows(api, TABLE_SLEEP, account, device, stale.startMs(), stale.startMs() + 1);
+        }
+        List<?> finalRows = host.readRows(api, account, TABLE_SLEEP, device, night.dayStartMs(),
+                night.dayEndMs(), 0, true);
+        if (!segmentsMatch(finalRows, device, segments, night)) {
+            throw new IllegalStateException("SLEEP_SEGMENT_UNCONFIRMED rows=" + finalRows.size()
+                    + " want=" + segments.size());
+        }
         if (breathClass != null) {
             try {
                 host.deleteRows(api, TABLE_BREATH_RATE, account, device, night.fallAsleepMs(), night.wakeMs());
             } catch (Exception ignored) {
             }
         }
-        insertSegments(api, account, device, segments);
-        existing = host.readRows(api, account, TABLE_SLEEP, device, night.dayStartMs(),
-                night.dayEndMs(), 0, true);
-        if (!segmentsMatch(existing, device, segments, night)) {
-            boolean[] kept = new boolean[segments.size()];
-            for (Object row : existing) {
-                if (!overlapsSession(row, device, night)) continue;
-                int match = unusedSegment(row, device, segments, kept);
-                if (match >= 0) {
-                    kept[match] = true;
-                    continue;
+        return true;
+    }
+
+    private List<OHealthSleepPlan.Segment> sessionRows(List<?> rows, String device,
+            OHealthSleepPlan.Night night) throws ReflectiveOperationException {
+        List<OHealthSleepPlan.Segment> result = new ArrayList<>();
+        for (Object row : rows) {
+            if (!overlapsSession(row, device, night)) continue;
+            long start = (Long) sleepGetStart.invoke(row);
+            long end = (Long) sleepGetEnd.invoke(row);
+            boolean currentVersion = sleepGetVersion == null
+                    || Integer.valueOf(11).equals(sleepGetVersion.invoke(row));
+            int state = currentVersion ? (Integer) sleepGetState.invoke(row) : Integer.MIN_VALUE;
+            result.add(new OHealthSleepPlan.Segment(start, end, state));
+        }
+        return result;
+    }
+
+    static RewritePlan planSleepRewrite(List<OHealthSleepPlan.Segment> existing,
+            List<OHealthSleepPlan.Segment> desired) {
+        boolean[] used = new boolean[existing.size()];
+        List<OHealthSleepPlan.Segment> insert = new ArrayList<>();
+        int matched = 0;
+        for (OHealthSleepPlan.Segment want : desired) {
+            int found = -1;
+            for (int i = 0; i < existing.size(); i++) {
+                if (!used[i] && sameRow(existing.get(i), want)) {
+                    found = i;
+                    break;
                 }
-                long rowStart = (Long) sleepGetStart.invoke(row);
-                host.deleteRows(api, TABLE_SLEEP, account, device, rowStart, rowStart + 1);
             }
-            List<OHealthSleepPlan.Segment> missing = new ArrayList<>();
-            for (int i = 0; i < segments.size(); i++) {
-                if (!kept[i]) missing.add(segments.get(i));
-            }
-            insertSegments(api, account, device, missing);
-            existing = host.readRows(api, account, TABLE_SLEEP, device, night.dayStartMs(),
-                    night.dayEndMs(), 0, true);
-            if (!segmentsMatch(existing, device, segments, night)) {
-                throw new IllegalStateException("SLEEP_SEGMENT_UNCONFIRMED rows=" + existing.size()
-                        + " want=" + segments.size());
+            if (found >= 0) {
+                used[found] = true;
+                matched++;
+            } else {
+                insert.add(want);
             }
         }
-        return true;
+        List<OHealthSleepPlan.Segment> delete = new ArrayList<>();
+        for (int i = 0; i < existing.size(); i++) {
+            if (!used[i]) delete.add(existing.get(i));
+        }
+        return new RewritePlan(insert, delete, matched);
+    }
+
+    static final class RewritePlan {
+        final List<OHealthSleepPlan.Segment> insert;
+        final List<OHealthSleepPlan.Segment> delete;
+        final int matched;
+
+        RewritePlan(List<OHealthSleepPlan.Segment> insert,
+                List<OHealthSleepPlan.Segment> delete, int matched) {
+            this.insert = List.copyOf(insert);
+            this.delete = List.copyOf(delete);
+            this.matched = matched;
+        }
+    }
+
+    private static boolean sameRow(OHealthSleepPlan.Segment left, OHealthSleepPlan.Segment right) {
+        return left.startMs() == right.startMs() && left.endMs() == right.endMs()
+                && left.sleepState() == right.sleepState();
+    }
+
+    private static boolean startsWith(List<OHealthSleepPlan.Segment> segments, long startMs) {
+        for (OHealthSleepPlan.Segment segment : segments) {
+            if (segment.startMs() == startMs) return true;
+        }
+        return false;
     }
 
     private List<HealthRecord> history(Context context, String account, String device) throws Exception {

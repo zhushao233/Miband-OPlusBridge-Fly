@@ -448,13 +448,24 @@ public final class EntryPoint extends XposedModule {
                         Object database = appDatabase(dbClass, context);
                         Object helper = database.getClass().getMethod("getOpenHelper").invoke(database);
                         Object sqlite = helper.getClass().getMethod("getWritableDatabase").invoke(helper);
-                        sqlite.getClass().getMethod("execSQL", String.class, Object[].class).invoke(sqlite,
-                                new Object[] {
-                                        "DELETE FROM DBSleepTable WHERE ssoid = ? AND device_unique_id = ?"
-                                                + " AND start_time >= ? AND start_time <= ?",
-                                        new Object[] {account, device, start, end}
-                                });
-                        param.setResult(0);
+                        try {
+                            Object removed = sqlite.getClass()
+                                    .getMethod("delete", String.class, String.class, String[].class)
+                                    .invoke(sqlite, "DBSleepTable",
+                                            "ssoid = ? AND device_unique_id = ?"
+                                                    + " AND start_time >= ? AND start_time <= ?",
+                                            new String[] {account, device,
+                                                    Long.toString(start), Long.toString(end)});
+                            int count = removed instanceof Integer ? (Integer) removed : 0;
+                            if (count > 0) {
+                                param.setResult(0);
+                            } else {
+                                HookRuntime.log("OHEALTH_SLEEP_DELETE_EMPTY");
+                            }
+                        } catch (Throwable sqlFailure) {
+                            HookRuntime.log("OHEALTH_SLEEP_DELETE_SQL_FAILED "
+                                    + sqlFailure.getClass().getSimpleName());
+                        }
                     }
                 };
         // 6.11.7 moved the shared store implementation to store.j and renamed delete to a().

@@ -4,6 +4,7 @@ package io.github.zhushao233.mibandoplusbridge.fly.hook;
 import java.util.List;
 import org.junit.Test;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
 public final class OHealthSleepWriterTest {
     @Test public void oneStageBarBecomesOneRowPerMinute() {
@@ -53,5 +54,41 @@ public final class OHealthSleepWriterTest {
                 List.of(new OHealthSleepPlan.Segment(5_000L, 5_000L, OHealthSleepPlan.DEEP))).size());
         assertEquals(0, OHealthSleepWriter.minuteRows(
                 List.of(new OHealthSleepPlan.Segment(5_000L, 4_000L, OHealthSleepPlan.DEEP))).size());
+    }
+
+    @Test public void rewritePlanKeepsMatchingRowsAndReplacesChangedMinutes() {
+        long start = 3_000_000L;
+        var existing = List.of(
+                new OHealthSleepPlan.Segment(start, start + 60_000L, OHealthSleepPlan.DEEP),
+                new OHealthSleepPlan.Segment(start + 60_000L, start + 120_000L, OHealthSleepPlan.LIGHT),
+                new OHealthSleepPlan.Segment(start + 10 * 60_000L, start + 11 * 60_000L, OHealthSleepPlan.REM));
+        var desired = List.of(
+                new OHealthSleepPlan.Segment(start, start + 60_000L, OHealthSleepPlan.DEEP),
+                new OHealthSleepPlan.Segment(start + 60_000L, start + 120_000L, OHealthSleepPlan.REM),
+                new OHealthSleepPlan.Segment(start + 120_000L, start + 180_000L, OHealthSleepPlan.LIGHT));
+        var plan = OHealthSleepWriter.planSleepRewrite(existing, desired);
+        assertEquals(1, plan.matched);
+        assertEquals(2, plan.insert.size());
+        assertEquals(2, plan.delete.size());
+        assertEquals(start + 60_000L, plan.delete.get(0).startMs());
+        assertEquals(start + 10 * 60_000L, plan.delete.get(1).startMs());
+    }
+
+    @Test public void rewritePlanIsEmptyWhenEveryMinuteAlreadyMatches() {
+        var rows = List.of(new OHealthSleepPlan.Segment(0L, 60_000L, OHealthSleepPlan.LIGHT));
+        var plan = OHealthSleepWriter.planSleepRewrite(rows, rows);
+        assertEquals(1, plan.matched);
+        assertTrue(plan.insert.isEmpty());
+        assertTrue(plan.delete.isEmpty());
+    }
+
+    @Test public void rewritePlanOnlyDeletesExistingRowsNotTheDesiredSet() {
+        var existing = List.of(new OHealthSleepPlan.Segment(0L, 60_000L, OHealthSleepPlan.DEEP));
+        var desired = List.of(new OHealthSleepPlan.Segment(60_000L, 120_000L, OHealthSleepPlan.LIGHT));
+        var plan = OHealthSleepWriter.planSleepRewrite(existing, desired);
+        assertEquals(1, plan.insert.size());
+        assertEquals(60_000L, plan.insert.get(0).startMs());
+        assertEquals(1, plan.delete.size());
+        assertEquals(0L, plan.delete.get(0).startMs());
     }
 }
