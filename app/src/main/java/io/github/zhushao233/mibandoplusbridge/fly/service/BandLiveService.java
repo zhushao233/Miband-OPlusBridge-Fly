@@ -1480,13 +1480,13 @@ public final class BandLiveService extends Service {
                 io.github.zhushao233.mibandoplusbridge.fly.service.RootFreezeGuard.stop(BandLiveService.this);
                 return;
             }
+            // The guard is a short su spawn. Install it before keepAwake can occupy the su
+            // executor for up to a minute of whitelist and appops commands.
+            io.github.zhushao233.mibandoplusbridge.fly.service.RootFreezeGuard.start(this);
             try {
                 new OwnershipController(this).keepAwake();
                 io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this, "KEEP_AWAKE");
             } catch (RuntimeException ignored) { }
-            // ColourOS freezes this process through the framework cgroup freezer; root can undo
-            // that within seconds and the guard shell survives the freeze itself.
-            io.github.zhushao233.mibandoplusbridge.fly.service.RootFreezeGuard.start(this);
         });
         instance = this;
         liveNoticeSettings = LiveNotificationSettings.load(this);

@@ -29,8 +29,8 @@ public final class HostKeepAlive {
     public static void startBridgeAsync(Context context) {
         if (context == null || !BandLiveService.mayWake(context)) return;
         Context app = context.getApplicationContext();
-        if (!claim(bridgeRootAt, System.currentTimeMillis(), ROOT_GAP_MS)) return;
-        root.execute(() -> runBridge(app));
+        root.execute(() -> runIfClaimed(bridgeRootAt, System.currentTimeMillis(),
+                ROOT_GAP_MS, () -> runBridge(app)));
     }
 
     /** Package-replaced recovery. The caller is already off the main thread. */
@@ -43,13 +43,12 @@ public final class HostKeepAlive {
     public static void startHealthAsync(Context context, Runnable after) {
         if (context == null || !BandLiveService.mayWake(context)) return;
         Context app = context.getApplicationContext();
-        if (!claim(healthRootAt, System.currentTimeMillis(), ROOT_GAP_MS)) return;
-        root.execute(() -> {
+        root.execute(() -> runIfClaimed(healthRootAt, System.currentTimeMillis(), ROOT_GAP_MS, () -> {
             boolean started = OwnershipController.rootStart(
                     "com.heytap.health", "com.heytap.health.rpc.host.HealthRpcMsgService", false);
             SessionLog.line(app, started ? "WAKE_HEALTH root" : "WAKE_HEALTH root-failed");
             if (started && after != null) after.run();
-        });
+        }));
     }
 
     /** One su thread. Callers on a binder or the main thread return before it finishes. */
@@ -63,6 +62,13 @@ public final class HostKeepAlive {
             if (previous != 0 && nowMs - previous < gapMs) return false;
             if (last.compareAndSet(previous, nowMs)) return true;
         }
+    }
+
+    /** A queued task claims only when the executor actually starts it. */
+    static boolean runIfClaimed(AtomicLong last, long nowMs, long gapMs, Runnable task) {
+        if (!claim(last, nowMs, gapMs)) return false;
+        task.run();
+        return true;
     }
 
     private static void runBridge(Context context) {

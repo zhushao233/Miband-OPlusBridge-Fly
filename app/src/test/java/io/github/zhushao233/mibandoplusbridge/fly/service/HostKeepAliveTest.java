@@ -2,6 +2,7 @@
 package io.github.zhushao233.mibandoplusbridge.fly.service;
 
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -30,5 +31,22 @@ public final class HostKeepAliveTest {
         assertTrue(HostKeepAlive.claim(last, 1_000, HostKeepAlive.ROOT_GAP_MS));
         assertFalse(HostKeepAlive.claim(last, 1_000 + HostKeepAlive.ROOT_GAP_MS - 1, HostKeepAlive.ROOT_GAP_MS));
         assertTrue(HostKeepAlive.claim(last, 1_000 + HostKeepAlive.ROOT_GAP_MS, HostKeepAlive.ROOT_GAP_MS));
+    }
+
+    @Test public void queuedTaskClaimsOnlyWhenItRuns() {
+        AtomicLong last = new AtomicLong();
+        AtomicInteger runs = new AtomicInteger();
+        assertEquals(0, last.get());
+        assertTrue(HostKeepAlive.runIfClaimed(last, 5_000, HostKeepAlive.ROOT_GAP_MS,
+                runs::incrementAndGet));
+        assertEquals(5_000, last.get());
+        assertEquals(1, runs.get());
+        assertFalse(HostKeepAlive.runIfClaimed(last, 5_000, HostKeepAlive.ROOT_GAP_MS,
+                runs::incrementAndGet));
+        assertEquals(1, runs.get());
+        assertTrue(HostKeepAlive.runIfClaimed(last,
+                5_000 + HostKeepAlive.ROOT_GAP_MS, HostKeepAlive.ROOT_GAP_MS,
+                runs::incrementAndGet));
+        assertEquals(2, runs.get());
     }
 }
