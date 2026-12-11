@@ -14,11 +14,11 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.WeakHashMap;
+import io.github.zhushao233.mibandoplusbridge.fly.hook.xposed.InstanceHookRegistry;
 
 /**
  * Asks home cards already on screen to read again, and replaces the step number the step card
@@ -51,8 +51,8 @@ public final class OHealthHomeMetricHook {
     private static volatile Field RING_STEP;
     private static volatile Method RING_STEP_SET;
     private static final WeakHashMap<Object, Boolean> CARDS = new WeakHashMap<>();
-    /** Today-total LiveData instances already hooked, keyed by identity so a rebuild rebinds. */
-    private static final Set<Object> STEP_TOTALS = Collections.newSetFromMap(new WeakHashMap<>());
+    /** LiveData classes hooked once, with the instances whose values may be rewritten. */
+    private static final InstanceHookRegistry STEP_TOTALS = new InstanceHookRegistry();
     private static volatile boolean renamedBuild;
     private static boolean installed;
     private static Handler main;
@@ -269,16 +269,19 @@ public final class OHealthHomeMetricHook {
      */
     private static void bindStepTotal(Object live, boolean beanCarrier) {
         if (live == null) return;
-        synchronized (STEP_TOTALS) {
-            if (!STEP_TOTALS.add(live)) return;
+        Class<?> type = live.getClass();
+        synchronized (OHealthHomeMetricHook.class) {
+            STEP_TOTALS.track(live, beanCarrier);
+            if (!STEP_TOTALS.beginHook(type)) return;
         }
         XC_MethodHook replace = new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam param) {
                 // The publish methods live on the shared LiveData class, so this callback runs for
                 // every instance. Only the step card's today total is this one.
-                if (param.thisObject != live) return;
+                Boolean carrier = STEP_TOTALS.beanCarrier(param.thisObject);
+                if (carrier == null) return;
                 if (param.args.length != 1) return;
-                if (beanCarrier) {
+                if (carrier) {
                     Object rewritten = ringBean(param.args[0]);
                     if (rewritten != null) param.args[0] = rewritten;
                     return;
@@ -290,7 +293,7 @@ public final class OHealthHomeMetricHook {
         };
         int hooked = 0;
         for (String name : new String[] {"postValue", "setValue"}) {
-            for (Method method : live.getClass().getDeclaredMethods()) {
+            for (Method method : type.getDeclaredMethods()) {
                 if (!method.getName().equals(name) || method.getParameterCount() != 1) continue;
                 try {
                     XposedBridge.hookMethod(method, replace);
@@ -302,7 +305,11 @@ public final class OHealthHomeMetricHook {
             }
         }
         if (hooked > 0) {
-            HookRuntime.log("OHEALTH_HOME_STEP_TOTAL_HOOKED " + live.getClass().getName() + "/" + hooked);
+            HookRuntime.log("OHEALTH_HOME_STEP_TOTAL_HOOKED " + type.getName() + "/" + hooked);
+        } else {
+            synchronized (OHealthHomeMetricHook.class) {
+                STEP_TOTALS.hookFailed(type);
+            }
         }
     }
 
