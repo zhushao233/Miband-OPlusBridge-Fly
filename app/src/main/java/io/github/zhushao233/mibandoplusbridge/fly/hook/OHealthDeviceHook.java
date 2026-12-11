@@ -2885,7 +2885,10 @@ public final class OHealthDeviceHook {
 
     private static void installPolicyPush(ClassLoader loader) {
         String process = android.app.Application.getProcessName();
-        if (!"com.heytap.health:transport".equals(process)) return;
+        if (!"com.heytap.health:transport".equals(process)) {
+            HookRuntime.log("OHEALTH_POLICY_PUSH_SKIPPED process=" + process);
+            return;
+        }
         try {
             Class<?> holder = firstClass(loader,
                     "com.heytap.health.watch.notification.impl.whitelist.NotificationRoomHolder", "jg0.k");
@@ -2912,6 +2915,7 @@ public final class OHealthDeviceHook {
                 }
             }
             schedulePolicy(3_000);
+            HookRuntime.log("OHEALTH_POLICY_PUSH_INSTALLED process=" + process);
         } catch (Throwable failure) {
             HookRuntime.log("OHEALTH_POLICY_PUSH_UNAVAILABLE " + failure.getClass().getSimpleName());
             trace("OHEALTH_POLICY_PUSH_UNAVAILABLE " + failure.getClass().getSimpleName());
@@ -2948,9 +2952,12 @@ public final class OHealthDeviceHook {
                     if (generation != policyGeneration.get()) return;
                     pushPolicy();
                 }, Math.max(0, delayMs), java.util.concurrent.TimeUnit.MILLISECONDS);
+                HookRuntime.log("OHEALTH_POLICY_SCHEDULED delayMs=" + delayMs
+                        + " generation=" + generation);
             }
         } catch (java.util.concurrent.RejectedExecutionException rejected) {
             // Hot reload shuts this generation's scheduler down. The new generation installs the push again. 
+            HookRuntime.log("OHEALTH_POLICY_SCHEDULE_REJECTED generation=" + generation);
         }
     }
 
@@ -2985,6 +2992,7 @@ public final class OHealthDeviceHook {
     private static void pushPolicy() {
         int generation = policyGeneration.get();
         if (hostContext == null) {
+            policySkipped("context");
             if (generation == policyGeneration.get()) retryPolicy("context");
             return;
         }
@@ -2992,6 +3000,7 @@ public final class OHealthDeviceHook {
         // context. Touching it before Health sets that context fails the initializer for good,
         // and Health's own notification module then crashes :transport with NoClassDefFoundError.
         if (!healthContextReady(hostContext.getClassLoader())) {
+            policySkipped("app-context");
             if (generation == policyGeneration.get()) retryPolicy("app-context");
             return;
         }
@@ -3068,10 +3077,15 @@ public final class OHealthDeviceHook {
         } catch (Throwable failure) {
             String detail = String.valueOf(failure);
             if (detail.length() > 180) detail = detail.substring(0, 180);
+            policySkipped("exception");
             HookRuntime.log("OHEALTH_POLICY_CACHE_FAILED " + detail);
             trace("OHEALTH_POLICY_CACHE_FAILED " + failure.getClass().getSimpleName());
             if (generation == policyGeneration.get()) retryPolicy(failure.getClass().getSimpleName());
         }
+    }
+
+    private static void policySkipped(String reason) {
+        HookRuntime.log("OHEALTH_POLICY_CACHE_SKIPPED reason=" + reason);
     }
 
     private static Object configOf(Object notificationHolder, boolean renamed) {
