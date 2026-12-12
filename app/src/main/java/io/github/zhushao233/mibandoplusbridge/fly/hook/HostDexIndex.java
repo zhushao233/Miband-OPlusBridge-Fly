@@ -190,10 +190,11 @@ final class HostDexIndex {
             classNames.add(name);
             classHashes.add(hash("C|" + name));
             int dataOff = buf.getInt(at + 24);
-            if (dataOff <= 0 || dataOff >= dex.length) continue;
             if (FOCUS.contains(name) || name.startsWith(WEARABLE)) {
-                classes.put(name, members(dex, buf, typeIdsOff, protoIdsOff, stringIdsOff,
-                        fieldIdsOff, methodIdsOff, name, dataOff));
+                classes.put(name, dataOff > 0 && dataOff < dex.length
+                        ? members(dex, buf, typeIdsOff, protoIdsOff, stringIdsOff,
+                                fieldIdsOff, methodIdsOff, name, dataOff)
+                        : new HostClass(name));
             }
         }
     }

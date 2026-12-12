@@ -2,7 +2,10 @@
 package io.github.zhushao233.mibandoplusbridge.fly.hook;
 
 import android.app.Application;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import androidx.annotation.NonNull;
 import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
@@ -30,11 +33,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class EntryPoint extends XposedModule {
     private static final String CLOCK_PACKAGE = "com.coloros.alarmclock";
     private static final String HEALTH_PACKAGE = "com.heytap.health";
+    private static final String HOST_MAP_READY =
+            "io.github.zhushao233.mibandoplusbridge.fly.HOST_MAP_READY";
     private static final String STATE_PROCESS = "process";
     private static final String STATE_TARGETS = "targets";
     private static final String STATE_CARRIED = "carried";
     private static final AtomicBoolean installed = new AtomicBoolean();
     private static final AtomicBoolean healthInstalled = new AtomicBoolean();
+    private static final HealthHookInstaller WRITE_HOOKS = new HealthHookInstaller();
 
     private final List<Target> targets = new CopyOnWriteArrayList<>();
     private String processName = "";
@@ -303,7 +309,6 @@ public final class EntryPoint extends XposedModule {
         boolean sportDaemon = isSportDaemonProcess(process);
         probe("OHEALTH_HOOKS_BEGIN process=" + process);
         HostMap.prime(context);
-        if (main) HostMap.scanAsync(context, HEALTH_PACKAGE, "health-main");
         int ok = 0;
         int fail = 0;
         if (main && HostMap.allow(HostAnchorResolver.WEATHER)) {
@@ -346,35 +351,29 @@ public final class EntryPoint extends XposedModule {
                 fail++;
             }
         }
-        if (sportDaemon && HostMap.allow(HostAnchorResolver.SLEEP_DELETE)
-                && HostMap.allow(HostAnchorResolver.SLEEP_STAT_REPLACE)) {
-            try {
-                installSleepRowDelete(context, loader);
-                installSleepStatReplace(loader);
-                probe("OHEALTH_SLEEP_DELETE_HOOKED");
-                ok++;
-            } catch (Throwable incompatible) {
-                probeTrace(context, "OHEALTH_SLEEP_DELETE_HOOK_UNAVAILABLE "
-                        + incompatible.getClass().getSimpleName());
-                fail++;
-            }
-            if (HostMap.allow(HostAnchorResolver.STEP_AGGREGATE)) try {
-                OHealthStepAggregateHook.install(context, loader);
-                ok++;
-            } catch (Throwable incompatible) {
-                probeTrace(context, "OHEALTH_STEP_AUDIT_HOOK_UNAVAILABLE " + incompatible.getClass().getSimpleName());
-                fail++;
-            }
+        HealthHookInstaller.Result initialWrite = installWriteHooks(context, loader, process,
+                main, sportDaemon, transport, false);
+        ok += initialWrite.installed();
+        fail += initialWrite.failed();
+        if (!main && !initialWrite.deferred().isEmpty()) {
+            awaitHostMapReady(context, loader, process, main, sportDaemon, transport);
         }
-        if (main && HostMap.allow(HostAnchorResolver.HEALTH_IMPORT)) {
-            try {
-                OHealthHealthImportHook.install(context, loader);
-                probe("OHEALTH_IMPORT_HOOK_INSTALLED");
-                ok++;
-            } catch (Throwable incompatible) {
-                probeTrace(context, "OHEALTH_IMPORT_HOOK_UNAVAILABLE");
-                fail++;
-            }
+        if (main) {
+            HostMap.scanAsync(context, HEALTH_PACKAGE, "health-main",
+                    (scanned, json, error) -> HookRuntime.main().post(() -> {
+                        if (!scanned) {
+                            logWriteDeferred(process, initialWrite.deferred(), "scan_" + error);
+                            return;
+                        }
+                        HealthHookInstaller.Result retry = installWriteHooks(context, loader,
+                                process, true, false, false, true);
+                        probe("OHEALTH_HOOKS_WRITE_RETRY process=" + process
+                                + " installed=" + retry.installed()
+                                + " failed=" + retry.failed()
+                                + " deferred=" + retry.deferred().size());
+                        context.sendBroadcast(new Intent(HOST_MAP_READY)
+                                .setPackage(HEALTH_PACKAGE));
+                    }));
         }
         if (HostMap.allow(HostAnchorResolver.LOCK_CARD)) try {
             OHealthLockCardHook.install(context, loader);
@@ -411,14 +410,6 @@ public final class EntryPoint extends XposedModule {
                 probeTrace(context, "OHEALTH_NOTIFICATION_ACCESS_HOOK_UNAVAILABLE");
                 fail++;
             }
-            if (HostMap.allow(HostAnchorResolver.DND)) try {
-                OHealthDndHook.install(context);
-                probe("OHEALTH_DND_HOOK_INSTALLED");
-                ok++;
-            } catch (Throwable incompatible) {
-                probeTrace(context, "OHEALTH_DND_HOOK_UNAVAILABLE");
-                fail++;
-            }
         }
         probeTrace(context, healthSummary(process, ok, fail));
         if (fail == 0) {
@@ -426,6 +417,84 @@ public final class EntryPoint extends XposedModule {
         } else {
             ModuleStatusReporter.initFailed(context, HEALTH_PACKAGE, process,
                     "hooks_failed=" + fail + " ok=" + ok);
+        }
+    }
+
+    private static HealthHookInstaller.Result installWriteHooks(Context context,
+            ClassLoader loader, String process, boolean main, boolean sportDaemon,
+            boolean transport, boolean retry) {
+        HealthHookInstaller.Result result = WRITE_HOOKS.install(main, sportDaemon, transport,
+                HostMap::allowWrite, group -> {
+                    try {
+                        installWriteHook(context, loader, group);
+                    } catch (Throwable failure) {
+                        probeTrace(context, writeFailure(group, failure));
+                        throw failure;
+                    }
+                });
+        logWriteDeferred(process, result.deferred(), retry ? "retry" : "initial");
+        return result;
+    }
+
+    private static void awaitHostMapReady(Context context, ClassLoader loader, String process,
+            boolean main, boolean sportDaemon, boolean transport) {
+        HookRuntime.receive(context, new BroadcastReceiver() {
+            @Override public void onReceive(Context receiverContext, Intent intent) {
+                if (intent == null || !HOST_MAP_READY.equals(intent.getAction())) return;
+                HostMap.prime(receiverContext);
+                HealthHookInstaller.Result retry = installWriteHooks(receiverContext, loader,
+                        process, main, sportDaemon, transport, true);
+                probe("OHEALTH_HOOKS_WRITE_RETRY process=" + process
+                        + " trigger=host-map-ready"
+                        + " installed=" + retry.installed()
+                        + " failed=" + retry.failed()
+                        + " deferred=" + retry.deferred().size());
+            }
+        }, new IntentFilter(HOST_MAP_READY), null, null, Context.RECEIVER_NOT_EXPORTED);
+    }
+
+    private static void installWriteHook(Context context, ClassLoader loader,
+            HealthHookInstaller.Group group) throws Throwable {
+        switch (group) {
+            case HEALTH_IMPORT -> {
+                OHealthHealthImportHook.install(context, loader);
+                probe("OHEALTH_IMPORT_HOOK_INSTALLED");
+            }
+            case SLEEP_DELETE -> {
+                installSleepRowDelete(context, loader);
+                probe("OHEALTH_SLEEP_DELETE_HOOKED");
+            }
+            case SLEEP_STAT_REPLACE -> {
+                installSleepStatReplace(loader);
+                probe("OHEALTH_SLEEP_STAT_REPLACE_HOOKED");
+            }
+            case STEP_AGGREGATE -> {
+                OHealthStepAggregateHook.install(context, loader);
+                probe("OHEALTH_STEP_AUDIT_HOOKED");
+            }
+            case DND -> {
+                OHealthDndHook.install(context);
+                probe("OHEALTH_DND_HOOK_INSTALLED");
+            }
+        }
+    }
+
+    private static String writeFailure(HealthHookInstaller.Group group, Throwable failure) {
+        String detail = failure.getClass().getSimpleName();
+        return switch (group) {
+            case HEALTH_IMPORT -> "OHEALTH_IMPORT_HOOK_UNAVAILABLE " + detail;
+            case SLEEP_DELETE -> "OHEALTH_SLEEP_DELETE_HOOK_UNAVAILABLE " + detail;
+            case SLEEP_STAT_REPLACE -> "OHEALTH_SLEEP_STAT_REPLACE_HOOK_UNAVAILABLE " + detail;
+            case STEP_AGGREGATE -> "OHEALTH_STEP_AUDIT_HOOK_UNAVAILABLE " + detail;
+            case DND -> "OHEALTH_DND_HOOK_UNAVAILABLE " + detail;
+        };
+    }
+
+    private static void logWriteDeferred(String process, List<HealthHookInstaller.Group> groups,
+            String reason) {
+        for (HealthHookInstaller.Group group : groups) {
+            probe("HOST_MAP_WRITE_DEFERRED process=" + process
+                    + " group=" + group.role + " reason=" + reason);
         }
     }
 

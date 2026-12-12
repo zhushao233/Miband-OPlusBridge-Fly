@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package io.github.zhushao233.mibandoplusbridge.fly.hook;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -71,6 +70,13 @@ final class HostAnchorResolver {
     private static final String WATCH = "com.heytap.health.watchpair.view.WatchView";
     private static final String WATCH_FACE_ITEM =
             "com.heytap.health.linkage.ui.DeviceWatchFaceItem";
+    private static final String WATCH_FACE_ADAPTER =
+            "com.heytap.health.device.tab.watchface.WatchFaceAdapter";
+    private static final String SLEEP_CARD = "com.heytap.health.main.card.SleepCard";
+    private static final String SLEEP_CARD_SERVICE =
+            "com.heytap.health.sleep.service.homecard.SleepCardServiceImpl";
+    private static final String SLEEP_TIME_CARD =
+            "com.heytap.health.sleep.service.homecard.SleepTimeHomeCard";
     private static final String INSERT ="com.heytap.databaseengine.option.DataInsertOption";
 
     private HostAnchorResolver() {}
@@ -119,8 +125,7 @@ final class HostAnchorResolver {
         anchors.put(LOCK_CARD, knownClass(LOCK_CARD, index,
                 "com.heytap.health.core.provider.adapter.open.SportDataAdapter",
                 "com.heytap.health.core.provider.adapter.open.y"));
-        anchors.put(SLEEP_HOME, knownClass(SLEEP_HOME, index,
-                "com.heytap.health.main.card.SleepCard"));
+        anchors.put(SLEEP_HOME, sleepHome(index));
         anchors.put(HOME_METRIC, knownClass(HOME_METRIC, index,
                 "com.heytap.health.main.card.common.HealthBaseCard", "mz.c",
                 "com.heytap.health.main.viewmodel.StepCardViewModel"));
@@ -230,19 +235,11 @@ final class HostAnchorResolver {
             return resolved(PANEL_FUNCTION, "literal", PANEL_ACTIVITY, "showNewFunctionItem",
                     "legacy-panel-function");
         }
-        List<String> candidates = new ArrayList<>();
+        int candidates = 0;
         for (HostDexIndex.MethodSig method : panel.methods) {
-            if ("()Z".equals(method.descriptor())) candidates.add(method.name());
+            if ("()Z".equals(method.descriptor())) candidates++;
         }
-        if (candidates.size() == 1) {
-            return resolved(PANEL_FUNCTION, "signature", PANEL_ACTIVITY,
-                    candidates.get(0) + "()", "single-boolean-query");
-        }
-        if (candidates.size() > 1) {
-            return new Anchor(PANEL_FUNCTION, State.AMBIGUOUS, "signature", PANEL_ACTIVITY,
-                    null, "boolean-queries=" + String.join(",", candidates), candidates.size());
-        }
-        return missing(PANEL_FUNCTION, "panel-function-method");
+        return missing(PANEL_FUNCTION, "legacy-method-removed; boolean-queries=" + candidates);
     }
 
     private static Anchor deviceImageWatch(HostDexIndex index) {
@@ -265,28 +262,17 @@ final class HostAnchorResolver {
             return resolved(WATCH_FACE, "literal", WATCH_FACE_ITEM, "initData(Map)",
                     "legacy-watch-face-item");
         }
-        List<String> candidates = new ArrayList<>();
-        for (String name : index.wearableClasses()) {
-            HostDexIndex.HostClass row = index.hostClass(name);
-            if (row == null) continue;
-            for (HostDexIndex.MethodSig method : row.methods) {
-                if ("interceptEvent".equals(method.name())
-                        && method.descriptor().startsWith("(L")
-                        && method.descriptor().endsWith(";)Z")) {
-                    candidates.add(name);
-                    break;
-                }
-            }
+        return missing(WATCH_FACE, "legacy-row-removed; adapter="
+                + index.hasClass(WATCH_FACE_ADAPTER));
+    }
+
+    private static Anchor sleepHome(HostDexIndex index) {
+        if (index.hasClass(SLEEP_CARD)) {
+            return resolved(SLEEP_HOME, "exact", SLEEP_CARD, "", "class-present");
         }
-        if (candidates.size() == 1) {
-            return resolved(WATCH_FACE, "signature", candidates.get(0), "interceptEvent(Event)",
-                    "wearable-row");
-        }
-        if (candidates.size() > 1) {
-            return new Anchor(WATCH_FACE, State.AMBIGUOUS, "signature", null, "interceptEvent",
-                    "wearable-rows=" + candidates.size(), candidates.size());
-        }
-        return missing(WATCH_FACE, "watch-face-row");
+        return missing(SLEEP_HOME, "legacy-card-removed; service="
+                + index.hasClass(SLEEP_CARD_SERVICE)
+                + ",card=" + index.hasClass(SLEEP_TIME_CARD));
     }
 
     private static Anchor knownClass(String role, HostDexIndex index, String... classes) {

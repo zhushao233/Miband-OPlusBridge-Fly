@@ -81,21 +81,37 @@ public final class HostMap {
         }
     }
 
-    /**
-     * Hook gate. Unknown is allowed only before the first map exists; an explicit MISSING or
-     * AMBIGUOUS result is never treated as a usable anchor.
-     */
+    /** Read-only gate. Unknown is allowed before the first map exists for legacy read paths. */
     static boolean allow(String role) {
+        return gate(role, false);
+    }
+
+    /**
+     * Write gate. Unknown, MISSING, AMBIGUOUS and generic fallback anchors are rejected. The DND
+     * role is a module-owned privileged broadcast and does not depend on a host class anchor.
+     */
+    static boolean allowWrite(String role) {
+        return gate(role, true);
+    }
+
+    private static boolean gate(String role, boolean write) {
         HostAnchorResolver.Anchor anchor = anchors.get(role);
-        if (anchor == null) {
-            HookRuntime.log("HOST_MAP_GATE role=" + role + " state=UNKNOWN action=legacy");
-            return true;
-        }
-        boolean allowed = anchor.state() == HostAnchorResolver.State.RESOLVED;
-        HookRuntime.log("HOST_MAP_GATE role=" + role + " state=" + anchor.state()
-                + " confidence=" + anchor.confidence()
-                + " action=" + (allowed ? "install" : "skip"));
+        boolean allowed = allowed(anchor, write);
+        String state = anchor == null ? "UNKNOWN" : anchor.state().name();
+        String confidence = anchor == null ? "none" : anchor.confidence();
+        String action = allowed ? "install" : anchor == null && !write ? "legacy" : "skip";
+        HookRuntime.log("HOST_MAP_GATE role=" + role + " state=" + state
+                + " confidence=" + confidence + " mode=" + (write ? "write" : "read")
+                + " action=" + action);
         return allowed;
+    }
+
+    static boolean allowed(HostAnchorResolver.Anchor anchor, boolean write) {
+        if (anchor == null) return !write;
+        if (anchor.state() != HostAnchorResolver.State.RESOLVED) return false;
+        if (!write) return true;
+        return !"fallback".equals(anchor.confidence())
+                || HostAnchorResolver.DND.equals(anchor.role());
     }
 
     /** Starts one scan. A second call while a scan is running is ignored. */
