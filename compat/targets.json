@@ -368,6 +368,58 @@
       ]
     },
     {
+      "packageName": "com.heytap.health",
+      "apkSha256": "b6830833d510b2162b5012553f98b8f68c76fb8d2cec85b683391cb0b61a9ad3",
+      "signerSha256Api36": "a1e80e14e2dcc6571f5799f4935efb1b655ed8a27cfbedce5db64edbfefcc47a",
+      "input": "OPPO 健康_6.11.11_ef2b993_261127.apk",
+      "evidenceLevel": "PARTIAL_RUNTIME",
+      "runtimeVerified": false,
+      "anchors": [
+        {
+          "role": "accountRestore",
+          "classDescriptor": "Lcom/heytap/health/wallet/utils/j;",
+          "methodName": "b",
+          "methodDescriptor": "()Lcom/heytap/health/account/internal/IInternal;",
+          "evidence": "HostMap runtime: wallet-internal-account"
+        },
+        {
+          "role": "heytapContext",
+          "classDescriptor": "Lcom/heytap/databaseengine/api/SportHealthDataAPI;",
+          "methodName": "mApiHolder",
+          "methodDescriptor": "",
+          "evidence": "HostMap runtime: api-holder-context"
+        },
+        {
+          "role": "insertSportHealthData",
+          "classDescriptor": "Lcom/heytap/databaseengine/api/SportHealthDataAPI;",
+          "methodName": "insertSportHealthData",
+          "methodDescriptor": "(Lcom/heytap/databaseengine/option/DataInsertOption;)Lio/reactivex/rxjava3/core/Observable;",
+          "evidence": "HostMap runtime: public-api"
+        },
+        {
+          "role": "sleepSegment",
+          "classDescriptor": "Lcom/heytap/databaseengine/model/Sleep;",
+          "methodName": "setStartTimestamp",
+          "methodDescriptor": "(J)V",
+          "evidence": "HostMap runtime: sleep-row-model"
+        },
+        {
+          "role": "panelInit",
+          "classDescriptor": "Lcom/heytap/health/linkage/ui/DeviceDetailsViewModel;",
+          "methodName": "u",
+          "methodDescriptor": "(Ljava/lang/String;ZZ)Landroidx/lifecycle/MutableLiveData;",
+          "evidence": "HostMap runtime: renamed-panel-load"
+        },
+        {
+          "role": "deviceImageWatch",
+          "classDescriptor": "Lcom/heytap/health/watchpair/view/WatchView;",
+          "methodName": "f",
+          "methodDescriptor": "(Z)V",
+          "evidence": "HostMap runtime: renamed-watch-view"
+        }
+      ]
+    },
+    {
       "packageName": "com.heytap.opluscarlink",
       "apkSha256": "6d351fa264dbd391c25ba12b1a024da5a15f7caf7ca848f9665c2e72cf9b1232",
       "signerSha256Api36": "64aafaf1d5bc9155a9e417a849e4f8eda1d0d1341667c28ed7c443c76f820b9a",

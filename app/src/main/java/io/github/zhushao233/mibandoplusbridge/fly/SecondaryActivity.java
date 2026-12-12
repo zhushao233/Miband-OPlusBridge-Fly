@@ -1610,6 +1610,8 @@ public final class SecondaryActivity extends AppCompatActivity {
                 () -> startActivity(new Intent(this, DeviceLogActivity.class)));
         screen.navRow(protocol, "协议测试",
                 () -> startActivity(new Intent(this, LabActivity.class)));
+        screen.navRow(protocol, "宿主映射",
+                () -> startActivity(new Intent(this, HostMapActivity.class)));
         if (BuildConfig.DEBUG) {
             screen.navRow(protocol, "独立连接诊断",
                     () -> startActivity(new Intent(this, DiagnosticActivity.class)));

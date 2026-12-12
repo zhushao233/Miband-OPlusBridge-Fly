@@ -141,7 +141,8 @@ public final class HealthConnectSync {
     }
 
     public static void requestIfDue(Context context, Callback callback) {
-        if (!enabled(context) || !available(context) || !permissionsGranted(context)) return;
+        if (!enabled(context) || !HealthConnectPolicy.shouldMirror(context, true)
+                || !available(context) || !permissionsGranted(context)) return;
         long lastAttempt = prefs(context).getLong(KEY_LAST_ATTEMPT, 0);
         if (System.currentTimeMillis() - lastAttempt < AUTO_SYNC_INTERVAL_MS) return;
         request(context, false, callback);
@@ -153,6 +154,10 @@ public final class HealthConnectSync {
         final Context target = app;
         if (!enabled(target)) {
             finish(callback, Result.interrupted("HEALTH_CONNECT_DISABLED"));
+            return;
+        }
+        if (!HealthConnectPolicy.shouldMirror(target, true)) {
+            finish(callback, Result.interrupted("HEALTH_CONNECT_OFFICIAL_TAKEOVER"));
             return;
         }
         if (!available(target)) {

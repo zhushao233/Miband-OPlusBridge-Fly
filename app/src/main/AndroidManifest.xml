@@ -78,6 +78,7 @@
             android:theme="@style/Theme.OplusBand.Tile" />
         <activity android:name=".DiagnosticActivity" android:exported="false" />
         <activity android:name=".DeviceLogActivity" android:exported="false" />
+        <activity android:name=".HostMapActivity" android:exported="false" />
         <activity android:name=".LabActivity" android:exported="false" />
 
         <activity android:name=".WeatherActivity" android:exported="false" />
@@ -144,6 +145,10 @@
             android:grantUriPermissions="false" />
         <provider android:name=".integration.ModuleStatusProvider"
             android:authorities="io.github.zhushao233.mibandoplusbridge.fly.module-status"
+            android:exported="true" android:directBootAware="false"
+            android:grantUriPermissions="false" />
+        <provider android:name=".integration.HostMapProvider"
+            android:authorities="io.github.zhushao233.mibandoplusbridge.fly.host-map"
             android:exported="true" android:directBootAware="false"
             android:grantUriPermissions="false" />
         <provider android:name=".integration.PhoneAlarmProvider"

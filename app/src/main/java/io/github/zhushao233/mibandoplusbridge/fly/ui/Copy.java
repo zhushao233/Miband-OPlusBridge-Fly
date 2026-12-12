@@ -307,6 +307,8 @@ public final class Copy {
     public static final String HEALTH_CONNECT_PRIVACY_CONTROL =
             "Health Connect 中的记录由系统管理，你可以随时在系统设置中撤回授权或删除记录。"
                     + "关闭「Health Connect 中枢」后会停止后续镜像，已写入的记录仍保留。";
+    public static final String HEALTH_CONNECT_OFFICIAL_TAKEOVER =
+            "OPPO 健康已支持 Health Connect，本模块的 HC 中枢已停止自动写入；已写入记录保留。";
     public static final String BACK = "返回";
 
     public static String healthConnectSummary(boolean available, boolean enabled, boolean granted,
@@ -343,6 +345,7 @@ public final class Copy {
             case "HEALTH_CONNECT_BUSY" -> HEALTH_CONNECT_SYNC_BUSY;
             case "HEALTH_CONNECT_UNAVAILABLE" -> HEALTH_CONNECT_UNAVAILABLE;
             case "HEALTH_CONNECT_DISABLED" -> HEALTH_CONNECT_DISABLED;
+            case "HEALTH_CONNECT_OFFICIAL_TAKEOVER" -> HEALTH_CONNECT_OFFICIAL_TAKEOVER;
             default -> "本次同步中断，点「立即同步」再试。";
         };
     }

@@ -3,6 +3,7 @@ package io.github.zhushao233.mibandoplusbridge.fly.data;
 
 import android.content.Context;
 import io.github.zhushao233.mibandoplusbridge.fly.BuildConfig;
+import io.github.zhushao233.mibandoplusbridge.fly.hook.HostMap;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -130,9 +131,10 @@ public final class SessionLog {
         List<File> samples = includeVoiceSamples && sampleCaptureEnabled(context)
                 ? pickCaptures(voiceSampleFiles(context), VOICE_SAMPLE_FILES, VOICE_SAMPLE_BYTES)
                 : List.of();
+        File hostMap = HostMap.externalJson(context);
         try (FileOutputStream file = new FileOutputStream(out)) {
             writeArchive(file, trace, transport(context).getBytes(StandardCharsets.UTF_8),
-                    captures, samples);
+                    captures, samples, hostMap);
         } catch (IOException failed) {
             out.delete();
             throw failed;
@@ -149,10 +151,16 @@ public final class SessionLog {
     /** Builds the archive body; kept separate so the JVM tests can assert entry names. */
     static void writeArchive(OutputStream target, byte[] trace, byte[] transport, List<File> captures,
                              List<File> voiceSamples) throws IOException {
+        writeArchive(target, trace, transport, captures, voiceSamples, null);
+    }
+
+    static void writeArchive(OutputStream target, byte[] trace, byte[] transport, List<File> captures,
+                             List<File> voiceSamples, File hostMap) throws IOException {
         try (ZipOutputStream zip = new ZipOutputStream(target)) {
             put(zip, "band-debug.txt", trace);
             put(zip, "transport-observation.json", transport);
             put(zip, "README.txt", readme().getBytes(StandardCharsets.UTF_8));
+            if (hostMap != null && hostMap.isFile()) put(zip, "host-map.json", hostMap);
             for (File capture : captures) put(zip, "captures/" + capture.getName(), capture);
             for (File sample : voiceSamples) put(zip, "voice-samples/" + sample.getName(), sample);
         }
@@ -228,6 +236,7 @@ public final class SessionLog {
         return "miband-oplusbridge 调试包\n"
                 + "band-debug.txt：会话日志（已去除 MAC 与控制字符）\n"
                 + "transport-observation.json：最近一次连接的传输参数（SPP/GATT、鉴权分支、RFCOMM）\n"
+                + "host-map.json：宿主锚点角色、类名和匹配置信度\n"
                 + "captures/*.jsonl：协议消息采集，一行一条，payloadBase64 是原始帧；\n"
                 + "  tx/rx 是方向，capturedAtMs/elapsedRealtimeNs 是宿主时间，receivedAtMs 是模块落盘时间。\n"
                 + "voice-samples/*.raw：仅在“保存原始语音帧”开启时生成，单个最多 64 KB；\n"

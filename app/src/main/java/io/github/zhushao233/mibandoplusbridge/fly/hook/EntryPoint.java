@@ -302,9 +302,11 @@ public final class EntryPoint extends XposedModule {
         boolean transport = isTransportHealthProcess(process);
         boolean sportDaemon = isSportDaemonProcess(process);
         probe("OHEALTH_HOOKS_BEGIN process=" + process);
+        HostMap.prime(context);
+        if (main) HostMap.scanAsync(context, HEALTH_PACKAGE, "health-main");
         int ok = 0;
         int fail = 0;
-        if (main) {
+        if (main && HostMap.allow(HostAnchorResolver.WEATHER)) {
             try {
                 OHealthWeatherHook.install(context, loader);
                 probe("OHEALTH_WEATHER_HOOK_INSTALLED");
@@ -314,7 +316,7 @@ public final class EntryPoint extends XposedModule {
                 fail++;
             }
         }
-        if (main || transport) {
+        if ((main || transport) && HostMap.allow(HostAnchorResolver.DEVICE_CARD)) {
             try {
                 OHealthDeviceHook.install(context, loader);
                 probe("OHEALTH_DEVICE_HOOK_INSTALLED");
@@ -324,7 +326,7 @@ public final class EntryPoint extends XposedModule {
                 fail++;
             }
         }
-        if (main) {
+        if (main && HostMap.allow(HostAnchorResolver.FIND_PHONE)) {
             try {
                 OHealthFindPhoneHook.install(context, loader);
                 probe("OHEALTH_FIND_PHONE_HOOK_INSTALLED");
@@ -334,7 +336,7 @@ public final class EntryPoint extends XposedModule {
                 fail++;
             }
         }
-        if (main || transport) {
+        if ((main || transport) && HostMap.allow(HostAnchorResolver.MUSIC)) {
             try {
                 OHealthMusicHook.install(context, loader);
                 probe("OHEALTH_MUSIC_HOOK_INSTALLED");
@@ -344,7 +346,8 @@ public final class EntryPoint extends XposedModule {
                 fail++;
             }
         }
-        if (sportDaemon) {
+        if (sportDaemon && HostMap.allow(HostAnchorResolver.SLEEP_DELETE)
+                && HostMap.allow(HostAnchorResolver.SLEEP_STAT_REPLACE)) {
             try {
                 installSleepRowDelete(context, loader);
                 installSleepStatReplace(loader);
@@ -355,7 +358,7 @@ public final class EntryPoint extends XposedModule {
                         + incompatible.getClass().getSimpleName());
                 fail++;
             }
-            try {
+            if (HostMap.allow(HostAnchorResolver.STEP_AGGREGATE)) try {
                 OHealthStepAggregateHook.install(context, loader);
                 ok++;
             } catch (Throwable incompatible) {
@@ -363,7 +366,7 @@ public final class EntryPoint extends XposedModule {
                 fail++;
             }
         }
-        if (main) {
+        if (main && HostMap.allow(HostAnchorResolver.HEALTH_IMPORT)) {
             try {
                 OHealthHealthImportHook.install(context, loader);
                 probe("OHEALTH_IMPORT_HOOK_INSTALLED");
@@ -373,7 +376,7 @@ public final class EntryPoint extends XposedModule {
                 fail++;
             }
         }
-        try {
+        if (HostMap.allow(HostAnchorResolver.LOCK_CARD)) try {
             OHealthLockCardHook.install(context, loader);
             probe("OHEALTH_LOCK_CARD_HOOK_INSTALLED");
             ok++;
@@ -390,7 +393,7 @@ public final class EntryPoint extends XposedModule {
                 probeTrace(context, "OHEALTH_SLEEP_HOOK_UNAVAILABLE");
                 fail++;
             }
-            try {
+            if (HostMap.allow(HostAnchorResolver.HOME_METRIC)) try {
                 OHealthHomeMetricHook.install(context, loader);
                 probe("OHEALTH_HOME_METRIC_HOOK_INSTALLED");
                 ok++;
@@ -400,7 +403,7 @@ public final class EntryPoint extends XposedModule {
             }
         }
         if (main || transport) {
-            try {
+            if (HostMap.allow(HostAnchorResolver.NOTIFICATION_ACCESS)) try {
                 OHealthNotificationAccessHook.install(context, loader);
                 probe("OHEALTH_NOTIFICATION_ACCESS_HOOK_INSTALLED");
                 ok++;
@@ -408,7 +411,7 @@ public final class EntryPoint extends XposedModule {
                 probeTrace(context, "OHEALTH_NOTIFICATION_ACCESS_HOOK_UNAVAILABLE");
                 fail++;
             }
-            try {
+            if (HostMap.allow(HostAnchorResolver.DND)) try {
                 OHealthDndHook.install(context);
                 probe("OHEALTH_DND_HOOK_INSTALLED");
                 ok++;

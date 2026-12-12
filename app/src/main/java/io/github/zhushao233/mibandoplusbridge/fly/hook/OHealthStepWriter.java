@@ -101,13 +101,14 @@ final class OHealthStepWriter {
         if (days.isEmpty()) return;
         SharedPreferences written = context.getSharedPreferences("oplusband-step-import", Context.MODE_PRIVATE);
         int inserted = 0;
-        int skipped = 0;
+        int unchanged = 0;
+        int failed = 0;
         for (BandHistoryParser.StepDay day : days) {
             try {
                 if (writeStat(api, account, device, day, written)) inserted++;
-                else skipped++;
+                else unchanged++;
             } catch (Exception failure) {
-                skipped++;
+                failed++;
                 XposedBridge.log("OplusBandBridge OHEALTH_STEP_STAT_FAIL date=" + day.date + " " + failure);
             }
         }
@@ -128,7 +129,8 @@ final class OHealthStepWriter {
             OHealthHomeMetricHook.requestReload();
         }
         String summary = "OHEALTH_STEP_IMPORT days=" + days.size()
-                + " inserted=" + inserted + " skipped=" + skipped + " chart=" + chart;
+                + " inserted=" + inserted + " skipped=" + (unchanged + failed)
+                + " unchanged=" + unchanged + " failed=" + failed + " chart=" + chart;
         HookRuntime.log(summary);
         XposedBridge.log("OplusBandBridge " + summary);
     }

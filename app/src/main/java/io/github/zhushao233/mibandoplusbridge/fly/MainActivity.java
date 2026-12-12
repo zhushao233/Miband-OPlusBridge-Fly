@@ -63,6 +63,7 @@ import io.github.zhushao233.mibandoplusbridge.fly.notify.SleepMusic;
 import io.github.zhushao233.mibandoplusbridge.fly.notify.SleepProtectionSchedule;
 import io.github.zhushao233.mibandoplusbridge.fly.protocol.SppDiagnosticClient;
 import io.github.zhushao233.mibandoplusbridge.fly.service.BandLiveService;
+import io.github.zhushao233.mibandoplusbridge.fly.service.HealthConnectPolicy;
 import io.github.zhushao233.mibandoplusbridge.fly.service.HealthConnectSync;
 import io.github.zhushao233.mibandoplusbridge.fly.service.OwnershipController;
 import io.github.zhushao233.mibandoplusbridge.fly.ui.BetaExpiryUi;
@@ -203,6 +204,7 @@ public final class MainActivity extends AppCompatActivity {
     private BridgeScreen.ToggleRow gpsRelayRow;
     private BridgeScreen.ToggleRow healthConnectRow;
     private TextView healthConnectStatus;
+    private TextView healthConnectNote;
     private BridgeScreen.ActionRow healthConnectSyncButton;
     private MiuixBasicView nearbyRow;
     private MiuixBasicView autoStartRow;
@@ -297,6 +299,9 @@ public final class MainActivity extends AppCompatActivity {
         buildSetupPage();
         UiFont.applyAll(getWindow().getDecorView());
         appliedFont = UiStyle.font(this);
+        if (getIntent() != null && getIntent().getBooleanExtra("hostMap", false)) {
+            getWindow().getDecorView().post(this::exportHostMap);
+        }
 
         if (state != null) {
             int restored = state.getInt("currentTab", R.id.tab_device);
@@ -779,7 +784,7 @@ public final class MainActivity extends AppCompatActivity {
         healthConnectStatus = toolsPage.caption(extension, "");
         healthConnectSyncButton = toolsPage.outlined(extension, Copy.HEALTH_CONNECT_SYNC,
                 () -> syncHealthConnect(true));
-        toolsPage.caption(extension, Copy.HEALTH_CONNECT_NOTE);
+        healthConnectNote = toolsPage.caption(extension, Copy.HEALTH_CONNECT_NOTE);
         refreshHealthConnectRows();
     }
 
@@ -812,7 +817,25 @@ public final class MainActivity extends AppCompatActivity {
         boolean enabled = HealthConnectSync.enabled(this);
         boolean granted = HealthConnectSync.permissionsGranted(this);
         boolean running = HealthConnectSync.running();
-        healthConnectRow.setChecked(enabled && granted);
+        boolean official = HealthConnectPolicy.officialAvailable(this);
+        boolean advanced = HealthConnectPolicy.advancedOptIn(this);
+        boolean mirror = HealthConnectPolicy.shouldMirror(enabled, official, advanced);
+        if (official && !advanced) {
+            healthConnectRow.setVisibility(View.GONE);
+            if (healthConnectSyncButton != null) {
+                healthConnectSyncButton.setVisibility(View.GONE);
+            }
+            if (healthConnectNote != null) healthConnectNote.setVisibility(View.GONE);
+            healthConnectStatus.setText(Copy.HEALTH_CONNECT_OFFICIAL_TAKEOVER);
+            healthConnectStatus.setVisibility(View.VISIBLE);
+            return;
+        }
+        healthConnectRow.setVisibility(View.VISIBLE);
+        if (healthConnectSyncButton != null) {
+            healthConnectSyncButton.setVisibility(View.VISIBLE);
+        }
+        if (healthConnectNote != null) healthConnectNote.setVisibility(View.VISIBLE);
+        healthConnectRow.setChecked(mirror && granted);
         String summary = Copy.healthConnectSummary(available, enabled, granted,
                 running, HealthConnectSync.lastSuccessMs(this),
                 HealthConnectSync.lastCount(this), HealthConnectSync.lastError(this));
@@ -826,6 +849,11 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private boolean enableHealthConnect() {
+        if (!HealthConnectPolicy.shouldMirror(this, true)) {
+            showStatus(Copy.HEALTH_CONNECT_OFFICIAL_TAKEOVER);
+            refreshHealthConnectRows();
+            return false;
+        }
         if (!HealthConnectSync.available(this)) {
             showStatus(Copy.HEALTH_CONNECT_UNAVAILABLE);
             return false;
@@ -857,6 +885,11 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void syncHealthConnect(boolean showResult) {
+        if (!HealthConnectPolicy.shouldMirror(this, true)) {
+            if (showResult) showStatus(Copy.HEALTH_CONNECT_OFFICIAL_TAKEOVER);
+            refreshHealthConnectRows();
+            return;
+        }
         if (!HealthConnectSync.enabled(this) || !HealthConnectSync.permissionsGranted(this)) {
             if (showResult) {
                 showStatus(Copy.healthConnectError(
@@ -1091,6 +1124,7 @@ public final class MainActivity extends AppCompatActivity {
         debugPage.navRow(protocol, "拉取设备日志",
                 () -> startActivity(new Intent(this, DeviceLogActivity.class)));
         debugPage.navRow(protocol, "协议测试", () -> startActivity(new Intent(this, LabActivity.class)));
+        debugPage.navRow(protocol, "宿主映射", this::exportHostMap);
         if (BuildConfig.DEBUG) {
             debugPage.navRow(protocol, "独立连接诊断",
                     () -> startActivity(new Intent(this, DiagnosticActivity.class)));
@@ -1116,6 +1150,14 @@ public final class MainActivity extends AppCompatActivity {
         debugStatus.setText(hostSupported
                 ? "小米运动健康已安装，可以采集连接参数或协议消息。"
                 : "安装小米运动健康并配对手环后，即可使用采集工具。");
+    }
+
+    private void exportHostMap() {
+        if (!HostIdentity.installed(this, HostIdentity.HEALTH_PACKAGE)) {
+            Toast.makeText(this, "安装 OPPO 健康后可用", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        startActivity(new Intent(this, HostMapActivity.class));
     }
 
     private void buildPermissionsPage() {
@@ -2161,6 +2203,9 @@ public final class MainActivity extends AppCompatActivity {
         BandLiveService.refreshGpsRelayForeground(this);
         refreshNotices();
         refreshTools();
+        if (HealthConnectPolicy.migrateIfNeeded(this)) {
+            Toast.makeText(this, Copy.HEALTH_CONNECT_OFFICIAL_TAKEOVER, Toast.LENGTH_LONG).show();
+        }
         HealthConnectSync.requestIfDue(this, result -> refreshHealthConnectRows());
         refreshHealthConnectRows();
         refreshPermissionRows();

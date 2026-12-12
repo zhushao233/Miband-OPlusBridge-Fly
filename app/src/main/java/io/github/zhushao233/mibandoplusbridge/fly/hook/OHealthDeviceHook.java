@@ -20,6 +20,7 @@ import io.github.zhushao233.mibandoplusbridge.fly.HostIdentity;
 import io.github.zhushao233.mibandoplusbridge.fly.integration.DeviceCardProvider;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -182,6 +183,17 @@ public final class OHealthDeviceHook {
             } catch (Throwable missing) { }
         }
         return null;
+    }
+
+    private static boolean hasDeclaredMethod(String className, ClassLoader loader, String name,
+            Class<?>... parameters) {
+        try {
+            Class<?> type = XposedHelpers.findClass(className, loader);
+            type.getDeclaredMethod(name, parameters);
+            return true;
+        } catch (Throwable missing) {
+            return false;
+        }
     }
 
     private static void hookDeviceList(ClassLoader loader) throws Exception {
@@ -391,23 +403,43 @@ public final class OHealthDeviceHook {
                     applyBody(param.thisObject);
                 }
             };
-            XposedHelpers.findAndHookMethod(watch, "updateId", boolean.class, paint);
-            XposedHelpers.findAndHookMethod(watch, "setBlackFaceView", paint);
-            XposedHelpers.findAndHookMethod(watch, "runOrPostponeUntilResReady", Runnable.class,
-                    new XC_MethodHook() {
-                        @Override protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!(param.args[0] instanceof Runnable host)) return;
-                            Object view = param.thisObject;
-                            param.args[0] = (Runnable) () -> {
-                                host.run();
-                                applyBody(view);
-                            };
-                        }
-                    });
-            HookRuntime.log("OHEALTH_DEVICE_IMAGE_HOOK watch");
+            boolean hooked = false;
+            try {
+                XposedHelpers.findAndHookMethod(watch, "updateId", boolean.class, paint);
+                hooked = true;
+            } catch (Throwable missing) { }
+            try {
+                XposedHelpers.findAndHookMethod(watch, "setBlackFaceView", paint);
+                hooked = true;
+            } catch (Throwable missing) { }
+            try {
+                XposedHelpers.findAndHookMethod(watch, "runOrPostponeUntilResReady", Runnable.class,
+                        new XC_MethodHook() {
+                            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                                if (!(param.args[0] instanceof Runnable host)) return;
+                                Object view = param.thisObject;
+                                param.args[0] = (Runnable) () -> {
+                                    host.run();
+                                    applyBody(view);
+                                };
+                            }
+                        });
+                hooked = true;
+            } catch (Throwable missing) { }
+            if (!hooked) {
+                // 6.11.11 renamed both entry points; f(Z) is the redraw and the face view setter
+                // carries the black-face toggle.
+                try {
+                    XposedHelpers.findAndHookMethod(watch, "f", boolean.class, paint);
+                    XposedHelpers.findAndHookMethod(watch, "setFaceViewVisibility", int.class, paint);
+                    hooked = true;
+                    HookRuntime.log("OHEALTH_DEVICE_IMAGE_HOOK watch-renamed f/setFaceViewVisibility");
+                } catch (Throwable missing) { }
+            }
+            if (hooked) HookRuntime.log("OHEALTH_DEVICE_IMAGE_HOOK watch");
+            else HookRuntime.log("OHEALTH_DEVICE_IMAGE_HOOK_UNAVAILABLE role=MISSING class=WatchView");
         } catch (Throwable failure) {
-            HookRuntime.log("OHEALTH_DEVICE_IMAGE_HOOK_UNAVAILABLE watch "
-                    + failure.getClass().getSimpleName());
+            HookRuntime.log("OHEALTH_DEVICE_IMAGE_HOOK_UNAVAILABLE role=MISSING class=WatchView");
         }
         attempt("OHEALTH_DEVICE_IMAGE_PAGE_UNAVAILABLE", () -> hookPageImage(loader));
         attempt("OHEALTH_DEVICE_IMAGE_RENDER_UNAVAILABLE", () -> hookWatchRender(loader));
@@ -1792,8 +1824,8 @@ public final class OHealthDeviceHook {
                         }
                     });
         } catch (Throwable failure) {
-            HookRuntime.log("OHEALTH_PANEL_FUNCTION_UNAVAILABLE "
-                    + failure.getClass().getSimpleName());
+            HookRuntime.log("OHEALTH_PANEL_FUNCTION_UNAVAILABLE role=MISSING"
+                    + " class=DeviceDetailsPanelActivity method=showNewFunctionItem");
         }
         try {
             XposedHelpers.findAndHookMethod(
@@ -1807,8 +1839,13 @@ public final class OHealthDeviceHook {
                         }
                     });
         } catch (Throwable failure) {
-            HookRuntime.log("OHEALTH_PANEL_INIT_UNAVAILABLE "
-                    + failure.getClass().getSimpleName());
+            if (hasDeclaredMethod("com.heytap.health.linkage.ui.DeviceDetailsViewModel", loader,
+                    "u", String.class, boolean.class, boolean.class)) {
+                HookRuntime.log("OHEALTH_PANEL_INIT_RENAMED class=DeviceDetailsViewModel method=u");
+            } else {
+                HookRuntime.log("OHEALTH_PANEL_INIT_UNAVAILABLE role=MISSING"
+                        + " class=DeviceDetailsViewModel method=initData");
+            }
         }
         try {
             XposedHelpers.findAndHookMethod(
@@ -2426,7 +2463,20 @@ public final class OHealthDeviceHook {
         }
     }
 
+    private static final Set<String> WATCH_FACE_MISSING = new HashSet<>();
+
     private static void hideWatchFace(String className, ClassLoader loader, Class<?> eventType, String dataType) {
+        Class<?> rowClass;
+        try {
+            rowClass = Class.forName(className, false, loader);
+        } catch (Throwable missing) {
+            if (WATCH_FACE_MISSING.add(className)) {
+                HookRuntime.log("OHEALTH_WATCH_FACE_HOOK_UNAVAILABLE role=MISSING"
+                        + " class=" + className.substring(className.lastIndexOf('.') + 1)
+                        + " reason=class-missing");
+            }
+            return;
+        }
         XC_MethodHook hideRow = new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 if (!selectedBand(param.thisObject)) return;
@@ -2444,40 +2494,49 @@ public final class OHealthDeviceHook {
         };
         if (eventType != null) {
             try {
-                XposedHelpers.findAndHookMethod(className, loader, "interceptEvent", eventType,
+                XposedHelpers.findAndHookMethod(rowClass, "interceptEvent", eventType,
                         new XC_MethodHook() {
                             @Override protected void beforeHookedMethod(MethodHookParam param) {
                                 if (selectedBand(param.thisObject)) param.setResult(Boolean.TRUE);
                             }
                         });
             } catch (Throwable failure) {
-                HookRuntime.log("OHEALTH_WATCH_FACE_HOOK_UNAVAILABLE "
-                        + failure.getClass().getSimpleName());
+                if (WATCH_FACE_MISSING.add(className + ":interceptEvent")) {
+                    HookRuntime.log("OHEALTH_WATCH_FACE_HOOK_UNAVAILABLE role=MISSING"
+                            + " class=" + className.substring(className.lastIndexOf('.') + 1)
+                            + " method=interceptEvent");
+                }
             }
         } else {
             try {
-                XposedHelpers.findAndHookMethod(className, loader, "itemClick", new XC_MethodHook() {
+                XposedHelpers.findAndHookMethod(rowClass, "itemClick", new XC_MethodHook() {
                     @Override protected void beforeHookedMethod(MethodHookParam param) {
                         if (selectedBand(param.thisObject)) param.setResult(null);
                     }
                 });
             } catch (Throwable failure) {
-                HookRuntime.log("OHEALTH_WATCH_FACE_HOOK_UNAVAILABLE "
-                        + failure.getClass().getSimpleName());
+                if (WATCH_FACE_MISSING.add(className + ":itemClick")) {
+                    HookRuntime.log("OHEALTH_WATCH_FACE_HOOK_UNAVAILABLE role=MISSING"
+                            + " class=" + className.substring(className.lastIndexOf('.') + 1)
+                            + " method=itemClick");
+                }
             }
         }
         try {
             Class<?> data = XposedHelpers.findClass(dataType, loader);
-            XposedHelpers.findAndHookMethod(className, loader, "initData", data, hideRow);
+            XposedHelpers.findAndHookMethod(rowClass, "initData", data, hideRow);
         } catch (Throwable failure) {
-            HookRuntime.log("OHEALTH_WATCH_FACE_ROW_UNAVAILABLE "
-                    + failure.getClass().getSimpleName());
+            if (WATCH_FACE_MISSING.add(className + ":initData")) {
+                HookRuntime.log("OHEALTH_WATCH_FACE_ROW_UNAVAILABLE role=MISSING"
+                        + " class=" + className.substring(className.lastIndexOf('.') + 1)
+                        + " reason=" + failure.getClass().getSimpleName());
+            }
         }
         if ("DeviceWatchFaceItem".equals(className.substring(className.lastIndexOf('.') + 1))) {
             HookRuntime.tryHook("OHEALTH_WATCH_FACE_ROW_ALT_UNAVAILABLE initData", () ->
-                    XposedHelpers.findAndHookMethod(className, loader, "initData", Object.class, hideRow));
+                    XposedHelpers.findAndHookMethod(rowClass, "initData", Object.class, hideRow));
             HookRuntime.tryHook("OHEALTH_WATCH_FACE_ROW_ALT_UNAVAILABLE initView", () ->
-                    XposedHelpers.findAndHookMethod(className, loader, "initView", hideRow));
+                    XposedHelpers.findAndHookMethod(rowClass, "initView", hideRow));
         }
     }
 

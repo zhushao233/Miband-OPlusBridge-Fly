@@ -47,6 +47,7 @@ public final class OHealthHealthImportHook {
     private static OHealthHealthImportHook installed;
     private final Context context;
     private final HostContract host;
+    private final OHealthAccountBridge accountBridge;
     private final OHealthSleepWriter sleep;
     private final OHealthStepWriter steps;
     private final OHealthSportWriter sports;
@@ -57,6 +58,7 @@ public final class OHealthHealthImportHook {
     private final AtomicLong accountEpoch = new AtomicLong();
     private final AtomicBoolean tokenRefreshTried = new AtomicBoolean();
     private final AtomicBoolean tokenFallbackLogged = new AtomicBoolean();
+    private final AtomicBoolean modernRestored = new AtomicBoolean();
     private long retryAfter;
     private boolean stressZerosCleared;
     private String lastFailure;
@@ -67,6 +69,7 @@ public final class OHealthHealthImportHook {
         Context application = context.getApplicationContext();
         this.context = application == null ? context : application;
         this.host = host;
+        this.accountBridge = OHealthAccountBridge.resolve(host.loader);
         this.sleep = sleep;
         this.steps = steps;
         this.sports = sports;
@@ -114,8 +117,12 @@ public final class OHealthHealthImportHook {
             hook.keepStoredAccount();
             hook.installAccountSdk();
             hook.installTokenFallback();
+        } else if (hook.accountBridge.modern()) {
+            HookRuntime.log("OHEALTH_ACCOUNT_PIPELINE_MODERN");
+            hook.installModernTokenFallback();
         } else {
-            HookRuntime.log("OHEALTH_ACCOUNT_PIPELINE_SKIPPED");
+            HookRuntime.log("OHEALTH_ACCOUNT_PIPELINE_SKIPPED reason="
+                    + hook.accountBridge.unavailableReason());
         }
         installed = hook;
         hook.request();
@@ -211,20 +218,40 @@ public final class OHealthHealthImportHook {
             }
         };
         String api = "com.heytap.databaseengine.api.SportHealthDataAPI";
+        Class<?> insertOption;
+        try {
+            insertOption = Class.forName(
+                    "com.heytap.databaseengine.option.DataInsertOption", false, host.loader);
+        } catch (Throwable missing) {
+            insertOption = null;
+            HookRuntime.log("OHEALTH_ACCOUNT_WATCH_UNAVAILABLE insertSportHealthData class-missing");
+        }
         for (Object[] site : new Object[][] {
                 {api, "readSportHealthData", host.readClass},
-                {api, "insertSportHealthData", "com.heytap.databaseengine.option.DataInsertOption"},
+                {api, "insertSportHealthData", insertOption},
                 {api, "deleteSportHealthData", host.deleteClass}}) {
+            if (site[2] == null) continue;
             try {
                 XposedHelpers.findAndHookMethod((String) site[0], host.loader, (String) site[1], (Class<?>) site[2], watch);
             } catch (Throwable failure) {
                 HookRuntime.log("OHEALTH_ACCOUNT_WATCH_UNAVAILABLE " + site[1]
-                        + " " + failure.getClass().getSimpleName());
+                        + " param=" + ((Class<?>) site[2]).getName()
+                        + " " + failure.getClass().getSimpleName()
+                        + " " + String.valueOf(failure.getMessage()));
             }
         }
+        List<String> skippedSetSsoid = new ArrayList<>();
         for (String name : new String[] {"com.heytap.databaseengine.option.DataReadOption",
-                "com.heytap.databaseengine.option.DataDeleteOption"}) {
+                "com.heytap.databaseengine.option.DataDeleteOption",
+                "com.heytap.databaseengine.option.DataInsertOption"}) {
             try {
+                Class<?> option = Class.forName(name, false, host.loader);
+                try {
+                    XposedHelpers.findMethodExact(option, "setSsoid", String.class);
+                } catch (NoSuchMethodError absent) {
+                    skippedSetSsoid.add(option.getSimpleName());
+                    continue;
+                }
                 XposedHelpers.findAndHookMethod(name, host.loader, "setSsoid", String.class,
                         new XC_MethodHook() {
                             @Override protected void afterHookedMethod(MethodHookParam param) {
@@ -233,8 +260,13 @@ public final class OHealthHealthImportHook {
                         });
             } catch (Throwable failure) {
                 HookRuntime.log("OHEALTH_ACCOUNT_WATCH_UNAVAILABLE setSsoid "
-                        + failure.getClass().getSimpleName());
+                        + name + " " + failure.getClass().getSimpleName()
+                        + " " + String.valueOf(failure.getMessage()));
             }
+        }
+        if (!skippedSetSsoid.isEmpty()) {
+            HookRuntime.log("OHEALTH_ACCOUNT_WATCH_SKIPPED setSsoid="
+                    + String.join(",", skippedSetSsoid) + " reason=no-method");
         }
         HookRuntime.log("OHEALTH_ACCOUNT_WATCH_INSTALLED");
     }
@@ -246,6 +278,10 @@ public final class OHealthHealthImportHook {
      * {@code setIsInTouristMode}, because caching it there re-enters the login screen and kills the process.
      */
     private void restoreSystemAccount() {
+        if (accountBridge.modern() && !hostHas("com.heytap.health.base.tourist.TouristHelper")) {
+            restoreModernAccount();
+            return;
+        }
         try {
             ClassLoader loader = host.loader;
             Class<?> tourist = Class.forName("com.heytap.health.base.tourist.TouristHelper", false, loader);
@@ -287,7 +323,48 @@ public final class OHealthHealthImportHook {
             OHealthDeviceHook.traceLine(context, "OHEALTH_ACCOUNT_RESTORED");
         } catch (Throwable failure) {
             Throwable cause = failure.getCause() == null ? failure : failure.getCause();
-            HookRuntime.log("OHEALTH_ACCOUNT_RESTORE_FAILED " + cause.getClass().getSimpleName());
+            HookRuntime.log("OHEALTH_ACCOUNT_RESTORE_FAILED " + cause.getClass().getName()
+                    + " " + String.valueOf(cause.getMessage()), cause);
+        }
+    }
+
+    /**
+     * 6.11.x has no tourist helper to toggle. Read the account object and the stored login flag,
+     * then bind the account without reLogin, cacheAccountInfo or a preference write.
+     */
+    private void restoreModernAccount() {
+        try {
+            String ssoid = accountBridge.readSsoid();
+            String stored = accountBridge.readStoredSsoid();
+            boolean system = accountBridge.systemLogin();
+            boolean login = accountBridge.storedLogin();
+            boolean usableSsoid = usableAccount(ssoid);
+            boolean usableStored = usableAccount(stored);
+            String check = "OHEALTH_ACCOUNT_RESTORE_CHECK modern=true"
+                    + " system=" + system
+                    + " storedLogin=" + login
+                    + " account=" + (usableSsoid ? "present" : "absent")
+                    + " stored=" + (usableStored ? "present" : "absent")
+                    + " source=" + accountBridge.lastReason();
+            HookRuntime.log(check);
+            OHealthDeviceHook.traceLine(context, check);
+            String account = usableSsoid ? ssoid : usableStored ? stored : null;
+            if (!usableAccount(account)) {
+                HookRuntime.log("OHEALTH_ACCOUNT_UNAVAILABLE reason="
+                        + accountBridge.lastReason());
+                return;
+            }
+            publishAccount(account);
+            if (modernRestored.compareAndSet(false, true)) {
+                HookRuntime.log("OHEALTH_ACCOUNT_OBSERVED source=restore");
+                OHealthDeviceHook.traceLine(context, "OHEALTH_ACCOUNT_OBSERVED source=restore");
+                HookRuntime.log("OHEALTH_ACCOUNT_RESTORED source=modern");
+                OHealthDeviceHook.traceLine(context, "OHEALTH_ACCOUNT_RESTORED source=modern");
+            }
+        } catch (Throwable failure) {
+            HookRuntime.log("OHEALTH_ACCOUNT_RESTORE_FAILED modern "
+                    + failure.getClass().getName() + " " + String.valueOf(failure.getMessage()),
+                    failure);
         }
     }
     /**
@@ -493,6 +570,37 @@ public final class OHealthHealthImportHook {
         }
     }
 
+    /** 6.11.x service returns an empty token before account init; fall back to the stored value. */
+    private void installModernTokenFallback() {
+        try {
+            Class<?> service = Class.forName(
+                    "com.heytap.health.account.impl.IAccountServiceImpl", false, host.loader);
+            XposedBridge.hookAllMethods(service, "getToken", new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    Object current = param.getResult();
+                    if (current != null && !String.valueOf(current).isBlank()) return;
+                    String stored = accountBridge.readStoredToken();
+                    if (stored == null) {
+                        if (tokenFallbackLogged.compareAndSet(false, true)) {
+                            HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_ABSENT");
+                            OHealthDeviceHook.traceLine(context, "OHEALTH_ACCOUNT_TOKEN_ABSENT");
+                        }
+                        return;
+                    }
+                    param.setResult(stored);
+                    if (tokenFallbackLogged.compareAndSet(false, true)) {
+                        HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_STORED");
+                        OHealthDeviceHook.traceLine(context, "OHEALTH_ACCOUNT_TOKEN_STORED");
+                    }
+                }
+            });
+            HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_HOOK_MODERN");
+        } catch (Throwable failure) {
+            HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_HOOK_UNAVAILABLE class-missing "
+                    + failure.getClass().getSimpleName());
+        }
+    }
+
     /** True when the request interceptor would refuse the call with 10101. */
     private static boolean tokenMissing(ClassLoader loader) {
         try {
@@ -506,6 +614,11 @@ public final class OHealthHealthImportHook {
 
     /** Last session's login flag or SSO. isSystemLogin stays out of this read. */
     private boolean accountStillSigned() {
+        if (accountBridge.modern() && !hostHas("com.heytap.health.base.tourist.TouristHelper")) {
+            return accountBridge.storedLogin()
+                    || usableAccount(accountBridge.readStoredSsoid())
+                    || usableAccount(accountBridge.readSsoid());
+        }
         try {
             Class<?> prefsType = Class.forName("com.heytap.health.base.sp.SPUtils", false, host.loader);
             Object prefs = prefsType.getMethod("getInstance").invoke(null);
@@ -666,11 +779,26 @@ public final class OHealthHealthImportHook {
     private void ensureAccount() {
         if (usableAccount(host.account())) return;
         if (!host.legacyAccount()) {
-            // The option watch fills the account as soon as Health reads or writes anything.
-            if (!"OHEALTH_ACCOUNT_UNAVAILABLE".equals(lastFailure)) {
-                HookRuntime.log("OHEALTH_ACCOUNT_UNAVAILABLE");
-                lastFailure = "OHEALTH_ACCOUNT_UNAVAILABLE";
+            // 6.11.x keeps the account on the internal manager. Read it before the option watch.
+            String account = accountBridge.readSsoid();
+            String reason = accountBridge.lastReason();
+            if (!usableAccount(account)) {
+                String stored = accountBridge.readStoredSsoid();
+                if (usableAccount(stored)) {
+                    account = stored;
+                    reason = "stored-preference";
+                }
             }
+            if (!usableAccount(account)) {
+                String failure = "OHEALTH_ACCOUNT_UNAVAILABLE reason=" + reason;
+                if (!failure.equals(lastFailure)) {
+                    HookRuntime.log(failure);
+                    lastFailure = failure;
+                }
+                return;
+            }
+            publishAccount(account);
+            HookRuntime.log("OHEALTH_ACCOUNT_OBSERVED source=modern");
             return;
         }
         try {
@@ -727,20 +855,54 @@ public final class OHealthHealthImportHook {
         lastFailure = detail;
     }
 
+    private boolean heytapContextReported;
+
+    /**
+     * 6.11.11 dropped {@code _HeytapHealth}. The Context lives on the api holder
+     * ({@code SportHealthDataAPI.mApiHolder}), so fill that object instead of naming the old class.
+     */
     private void ensureHeytapContext() {
+        boolean legacy = false;
         try {
-            Class<?> type = Class.forName("com.heytap.databaseengine.apiv2._HeytapHealth", false, host.loader);
+            Class<?> type = Class.forName("com.heytap.databaseengine.apiv2._HeytapHealth",
+                    false, host.loader);
             fillContext(type, null);
+            legacy = true;
+        } catch (ClassNotFoundException ignored) {
+            // The modern holder is the only path on 6.11.11.
+        } catch (Throwable failure) {
+            reportHeytapContext("legacy-fill " + failure.getClass().getSimpleName());
+            return;
+        }
+        try {
             Object api = host.api();
-            if (api == null) return;
+            if (api == null) {
+                if (!legacy) reportHeytapContext("api-null");
+                return;
+            }
             java.lang.reflect.Field holderField = api.getClass().getDeclaredField("mApiHolder");
             holderField.setAccessible(true);
             Object holder = holderField.get(api);
-            if (holder != null) fillContext(holder.getClass(), holder);
+            if (holder == null) {
+                if (!legacy) reportHeytapContext("holder-null");
+                return;
+            }
+            fillContext(holder.getClass(), holder);
+            if (!heytapContextReported) {
+                heytapContextReported = true;
+                HookRuntime.log("OHEALTH_HEYTAP_CONTEXT_READY source=holder");
+            }
+        } catch (NoSuchFieldException missing) {
+            if (!legacy) reportHeytapContext("holder-field-missing");
         } catch (Throwable failure) {
-            HookRuntime.log("OHEALTH_HEYTAP_CONTEXT_UNAVAILABLE "
-                    + failure.getClass().getSimpleName());
+            reportHeytapContext(failure.getClass().getSimpleName());
         }
+    }
+
+    private void reportHeytapContext(String reason) {
+        if (heytapContextReported) return;
+        heytapContextReported = true;
+        HookRuntime.log("OHEALTH_HEYTAP_CONTEXT_UNAVAILABLE reason=" + reason);
     }
 
     private void fillContext(Class<?> type, Object instance) throws Exception {
@@ -760,7 +922,14 @@ public final class OHealthHealthImportHook {
         }
         ensureHeytapContext();
         String account = host.account();
-        if (account == null || account.isBlank() || account.length() > 512) return;
+        if (!usableAccount(account)) {
+            String line = "OHEALTH_IMPORT_SKIPPED reason=no-account";
+            if (!line.equals(lastFailure)) {
+                HookRuntime.log(line);
+                lastFailure = line;
+            }
+            return;
+        }
         long epoch = accountEpoch.get();
         Object api = host.api();
         if (api == null) throw new IllegalStateException("IMPORT_NOT_READY");

@@ -2,4 +2,5 @@
 <paths>
     <cache-path name="debug" path="debug/" />
     <cache-path name="device_logs" path="device-logs/" />
+    <external-files-path name="host_map" path="host-map/" />
 </paths>

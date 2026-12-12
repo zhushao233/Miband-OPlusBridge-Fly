@@ -77,6 +77,8 @@ Health Connect，不改变 OPPO 健康原有的写入链路，也不依赖新的
   隐私说明入口由应用内的「Health Connect 隐私说明」提供。
 - 「立即同步到 Health Connect」可手动重试；关闭开关只停止后续镜像，
   已写入 Health Connect 的记录仍由系统保留。
+- OPPO 健康 6.11.11 及以上已自带 Health Connect 集成，本模块默认停止自动镜像；
+  已写入记录保留，旧版本仍按用户开关工作。
 
 ## 安装
 

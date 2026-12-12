@@ -135,6 +135,7 @@ public final class CopyStyleTest {
         samples.add(Copy.HEALTH_CONNECT_PRIVACY_DATA);
         samples.add(Copy.HEALTH_CONNECT_PRIVACY_CONTROL_TITLE);
         samples.add(Copy.HEALTH_CONNECT_PRIVACY_CONTROL);
+        samples.add(Copy.HEALTH_CONNECT_OFFICIAL_TAKEOVER);
         samples.add(Copy.BACK);
         samples.add(Copy.healthConnectSummary(false, false, false, false, 0, 0, ""));
         samples.add(Copy.healthConnectSummary(true, false, false, false, 0, 0, ""));
@@ -145,7 +146,8 @@ public final class CopyStyleTest {
         for (String code : List.of("HEALTH_CONNECT_PERMISSION_REQUIRED", "HEALTH_CONNECT_RATE_LIMIT",
                 "HEALTH_CONNECT_USER_LOCKED", "HEALTH_CONNECT_NO_BINDING",
                 "HEALTH_CONNECT_NO_ACCOUNT", "HEALTH_CONNECT_BUSY",
-                "HEALTH_CONNECT_UNAVAILABLE", "HEALTH_CONNECT_DISABLED", "X")) {
+                "HEALTH_CONNECT_UNAVAILABLE", "HEALTH_CONNECT_DISABLED",
+                "HEALTH_CONNECT_OFFICIAL_TAKEOVER", "X")) {
             samples.add(Copy.healthConnectError(code));
         }
         samples.add(Copy.healthConnectResult(true, 24, ""));

@@ -70,7 +70,7 @@ public final class ModuleStatusProvider extends ContentProvider {
         return result;
     }
 
-    private static String authorizedPackage(Context context, int uid, String claimed) {
+    static String authorizedPackage(Context context, int uid, String claimed) {
         List<String> owned = new ArrayList<>();
         for (String packageName : EnvironmentTargets.PACKAGES) {
             try {

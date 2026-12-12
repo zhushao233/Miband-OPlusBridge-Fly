@@ -15,9 +15,13 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.json.JSONObject;
 
 /** Writes band sleep into OHealth tables 1010 and 1011. Another device's day is left alone. */
@@ -33,6 +37,9 @@ final class OHealthSleepWriter {
     private String verifiedScope = "";
     private long verifiedCachedAtMs;
     private final java.util.Map<Integer, String> verifiedDays = new java.util.HashMap<>();
+    private final Set<String> rowDiagnostics = new HashSet<>();
+    private final Set<String> matchDiagnostics = new HashSet<>();
+    private int writeVersion = 11;
     private final Class<?> sleepClass;
     private final Class<?> statClass;
     private final Class<?> breathClass;
@@ -339,17 +346,22 @@ final class OHealthSleepWriter {
         List<?> existingRows = host.readRows(api, account, TABLE_SLEEP, device, night.dayStartMs(),
                 night.dayEndMs(), 0, true);
         List<OHealthSleepPlan.Segment> segments = minuteRows(night.segments());
-        RewritePlan plan = planSleepRewrite(sessionRows(existingRows, device, night), segments);
+        chooseWriteVersion(existingRows, device, night);
+        RewritePlan plan = planSleepRewrite(
+                sessionRows(existingRows, device, night, "existing"), segments);
         if (plan.insert.isEmpty() && plan.delete.isEmpty()) return false;
 
         // The old rows stay until every new row is present. A failed insert leaves the night intact.
         insertSegments(api, account, device, plan.insert);
         List<?> written = host.readRows(api, account, TABLE_SLEEP, device, night.dayStartMs(),
                 night.dayEndMs(), 0, true);
-        RewritePlan verified = planSleepRewrite(sessionRows(written, device, night), segments);
-        if (!verified.insert.isEmpty()) {
+        sessionRows(written, device, night, "written");
+        MatchResult inserted = match(written, device, segments, night, "written");
+        if (inserted.missing() > 0 || inserted.wrong() > 0) {
             throw new IllegalStateException("SLEEP_SEGMENT_UNCONFIRMED rows=" + written.size()
-                    + " want=" + segments.size());
+                    + " want=" + segments.size()
+                    + " missing=" + inserted.missing()
+                    + " wrong=" + inserted.wrong());
         }
         for (OHealthSleepPlan.Segment stale : plan.delete) {
             // A changed minute keeps the same host primary key. The insert above replaces it.
@@ -358,9 +370,13 @@ final class OHealthSleepWriter {
         }
         List<?> finalRows = host.readRows(api, account, TABLE_SLEEP, device, night.dayStartMs(),
                 night.dayEndMs(), 0, true);
-        if (!segmentsMatch(finalRows, device, segments, night)) {
+        MatchResult finalMatch = match(finalRows, device, segments, night, "final");
+        if (!finalMatch.ok()) {
             throw new IllegalStateException("SLEEP_SEGMENT_UNCONFIRMED rows=" + finalRows.size()
-                    + " want=" + segments.size());
+                    + " want=" + segments.size()
+                    + " missing=" + finalMatch.missing()
+                    + " wrong=" + finalMatch.wrong()
+                    + " extra=" + finalMatch.extra());
         }
         if (breathClass != null) {
             try {
@@ -372,18 +388,79 @@ final class OHealthSleepWriter {
     }
 
     private List<OHealthSleepPlan.Segment> sessionRows(List<?> rows, String device,
-            OHealthSleepPlan.Night night) throws ReflectiveOperationException {
+            OHealthSleepPlan.Night night, String phase) throws ReflectiveOperationException {
         List<OHealthSleepPlan.Segment> result = new ArrayList<>();
+        Map<Integer, Integer> versions = new HashMap<>();
+        Map<Integer, Integer> states = new HashMap<>();
+        StringBuilder sample = new StringBuilder();
+        int overlap = 0;
         for (Object row : rows) {
+            if (!sleepClass.isInstance(row)) continue;
+            int version = sleepGetVersion == null ? -1 : (Integer) sleepGetVersion.invoke(row);
+            versions.merge(version, 1, Integer::sum);
             if (!overlapsSession(row, device, night)) continue;
+            overlap++;
             long start = (Long) sleepGetStart.invoke(row);
             long end = (Long) sleepGetEnd.invoke(row);
-            boolean currentVersion = sleepGetVersion == null
-                    || Integer.valueOf(11).equals(sleepGetVersion.invoke(row));
-            int state = currentVersion ? (Integer) sleepGetState.invoke(row) : Integer.MIN_VALUE;
+            // The version is a host tag, not a validity flag. Read the state it actually stored.
+            int state = sleepGetState == null ? Integer.MIN_VALUE : (Integer) sleepGetState.invoke(row);
+            states.merge(state, 1, Integer::sum);
             result.add(new OHealthSleepPlan.Segment(start, end, state));
+            if (sample.length() < 900) {
+                if (sample.length() > 0) sample.append(',');
+                sample.append(relativeMinute(start, night.fallAsleepMs())).append('-')
+                        .append(relativeMinute(end, night.fallAsleepMs())).append(':')
+                        .append(state).append(':').append(version);
+            }
+        }
+        if (rowDiagnostics.add(night.date() + ":" + phase)) {
+            HookRuntime.log("OHEALTH_SLEEP_ROWS date=" + night.date()
+                    + " phase=" + phase
+                    + " total=" + rows.size()
+                    + " overlap=" + overlap
+                    + " versions=" + versions
+                    + " states=" + states
+                    + " sample=" + sample);
         }
         return result;
+    }
+
+    /**
+     * The host writes version 12 on its own sleep-data path when the wearable reports the newer
+     * capability, and version 11 otherwise. Follow a version already present in this window;
+     * default to 11 when the window is empty.
+     */
+    private void chooseWriteVersion(List<?> rows, String device, OHealthSleepPlan.Night night)
+            throws ReflectiveOperationException {
+        int chosen = 0;
+        String source = "default";
+        for (Object row : rows) {
+            if (!sleepClass.isInstance(row) || !overlapsSession(row, device, night)) continue;
+            if (sleepGetVersion == null) continue;
+            int version = (Integer) sleepGetVersion.invoke(row);
+            if (version == 12) {
+                chosen = 12;
+                source = "existing";
+                break;
+            }
+            if (version == 11) {
+                chosen = 11;
+                source = "existing";
+            }
+        }
+        if (sleepGetVersion == null) {
+            chosen = 0;
+            source = "no-setter";
+        }
+        if (chosen > 0) writeVersion = chosen;
+        if (rowDiagnostics.add("version:" + night.date())) {
+            HookRuntime.log("OHEALTH_SLEEP_VERSION date=" + night.date()
+                    + " value=" + writeVersion + " source=" + source);
+        }
+    }
+
+    private static long relativeMinute(long epochMs, long originMs) {
+        return Math.floorDiv(epochMs - originMs, 60_000L);
     }
 
     static RewritePlan planSleepRewrite(List<OHealthSleepPlan.Segment> existing,
@@ -601,8 +678,8 @@ final class OHealthSleepWriter {
         sleepEnd.invoke(row, segment.endMs());
         sleepState.invoke(row, hostChartState(segment.sleepState()));
         sleepDisplay.invoke(row, 1);
-        // Version 11 is the watch rule: a gap over 20 minutes stays a separate nap.
-        if (sleepVersion != null) sleepVersion.invoke(row, 11);
+        // 11 is the older watch rule; 6.11.x may keep 12 on the same row shape.
+        if (sleepVersion != null) sleepVersion.invoke(row, writeVersion);
         return row;
     }
 
@@ -672,22 +749,74 @@ final class OHealthSleepWriter {
 
     private boolean segmentsMatch(List<?> rows, String device, List<OHealthSleepPlan.Segment> segments,
             OHealthSleepPlan.Night night) throws ReflectiveOperationException {
-        boolean[] used = new boolean[rows.size()];
-        for (OHealthSleepPlan.Segment segment : segments) {
-            boolean found = false;
-            for (int i = 0; i < rows.size(); i++) {
-                if (used[i] || !sameSegment(rows.get(i), device, segment)) continue;
-                used[i] = true;
-                found = true;
-                break;
+        return match(rows, device, segments, night, "check").ok();
+    }
+
+    record MatchResult(int missing, int wrong, int extra, int conflicts) {
+        boolean ok() {
+            return missing == 0 && wrong == 0 && extra == 0;
+        }
+    }
+
+    private MatchResult match(List<?> rows, String device,
+            List<OHealthSleepPlan.Segment> segments, OHealthSleepPlan.Night night, String phase)
+            throws ReflectiveOperationException {
+        Map<Long, Integer> wanted = minuteStates(segments);
+        Map<Long, Integer> actual = new HashMap<>();
+        int conflicts = 0;
+        int sessionRows = 0;
+        for (Object row : rows) {
+            if (!sleepClass.isInstance(row) || !overlapsSession(row, device, night)) continue;
+            sessionRows++;
+            long start = (Long) sleepGetStart.invoke(row);
+            long end = (Long) sleepGetEnd.invoke(row);
+            int state = (Integer) sleepGetState.invoke(row);
+            long first = Math.floorDiv(start, 60_000L);
+            long last = Math.floorDiv(end + 59_999L, 60_000L);
+            if (last <= first) last = first + 1;
+            if (last - first > 1_440L) last = first + 1_440L;
+            for (long minute = first; minute < last; minute++) {
+                Integer previous = actual.put(minute, state);
+                if (previous != null && previous != state) conflicts++;
             }
-            if (!found) return false;
         }
-        for (int i = 0; i < rows.size(); i++) {
-            if (used[i] || !overlapsSession(rows.get(i), device, night)) continue;
-            return false;
+        int missing = 0;
+        int wrong = 0;
+        for (Map.Entry<Long, Integer> entry : wanted.entrySet()) {
+            Integer state = actual.get(entry.getKey());
+            if (state == null) missing++;
+            else if (!state.equals(entry.getValue())) wrong++;
         }
-        return true;
+        int extra = 0;
+        for (Long minute : actual.keySet()) {
+            if (!wanted.containsKey(minute)) extra++;
+        }
+        if (matchDiagnostics.add(night.date() + ":" + phase)) {
+            HookRuntime.log("OHEALTH_SLEEP_MATCH date=" + night.date()
+                    + " phase=" + phase
+                    + " desiredMinutes=" + wanted.size()
+                    + " actualMinutes=" + actual.size()
+                    + " rows=" + sessionRows
+                    + " missing=" + missing
+                    + " wrong=" + wrong
+                    + " extra=" + extra
+                    + " conflicts=" + conflicts);
+        }
+        return new MatchResult(missing, wrong, extra, conflicts);
+    }
+
+    /** Half-open minute coverage. A merged host row still satisfies every minute it covers. */
+    private static Map<Long, Integer> minuteStates(List<OHealthSleepPlan.Segment> segments) {
+        Map<Long, Integer> states = new HashMap<>();
+        for (OHealthSleepPlan.Segment segment : segments) {
+            long first = Math.floorDiv(segment.startMs(), 60_000L);
+            long last = Math.floorDiv(segment.endMs() + 59_999L, 60_000L);
+            if (last <= first) last = first + 1;
+            if (last - first > 1_440L) last = first + 1_440L;
+            int state = hostChartState(segment.sleepState());
+            for (long minute = first; minute < last; minute++) states.put(minute, state);
+        }
+        return states;
     }
 
     private boolean sameSegment(Object row, String device, OHealthSleepPlan.Segment segment)
@@ -697,7 +826,8 @@ final class OHealthSleepWriter {
                 || segment.endMs() != (Long) sleepGetEnd.invoke(row)
                 || hostChartState(segment.sleepState()) != (Integer) sleepGetState.invoke(row)) return false;
         if (sleepGetVersion == null) return true;
-        return Integer.valueOf(11).equals(sleepGetVersion.invoke(row));
+        int version = (Integer) sleepGetVersion.invoke(row);
+        return version == 11 || version == 12;
     }
 
     /** A row that meets this session. Another session the same day is left in place. */
