@@ -23,7 +23,11 @@ final class HealthHookInstaller {
         }
     }
 
-    record Result(int installed, int failed, List<Group> deferred) {}
+    record Result(int installed, int failed, List<Group> deferred) {
+        boolean incomplete() {
+            return failed > 0 || !deferred.isEmpty();
+        }
+    }
 
     @FunctionalInterface
     interface Gate {
@@ -59,6 +63,7 @@ final class HealthHookInstaller {
                 action.install(group);
                 installed++;
             } catch (Throwable ignored) {
+                state.set(false);
                 failed++;
             }
         }

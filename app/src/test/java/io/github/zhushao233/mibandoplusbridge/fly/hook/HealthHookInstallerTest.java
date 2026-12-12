@@ -8,6 +8,7 @@ import java.util.Set;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public final class HealthHookInstallerTest {
@@ -45,7 +46,7 @@ public final class HealthHookInstallerTest {
                 HealthHookInstaller.Group.HEALTH_IMPORT), new HashSet<>(installed));
     }
 
-    @Test public void failedGroupIsNotRetried() {
+    @Test public void failedGroupCanRetryWithoutDuplicatingSuccess() {
         HealthHookInstaller installer = new HealthHookInstaller();
         List<HealthHookInstaller.Group> attempted = new ArrayList<>();
 
@@ -61,8 +62,18 @@ public final class HealthHookInstallerTest {
 
         assertEquals(1, first.installed());
         assertEquals(1, first.failed());
-        assertEquals(0, second.installed());
+        assertEquals(1, second.installed());
+        assertEquals(0, second.failed());
         assertTrue(attempted.stream().filter(HealthHookInstaller.Group.HEALTH_IMPORT::equals)
+                .count() == 2);
+        assertTrue(attempted.stream().filter(HealthHookInstaller.Group.DND::equals)
                 .count() == 1);
+    }
+
+    @Test public void incompleteTracksDeferredAndFailedGroups() {
+        assertTrue(new HealthHookInstaller.Result(1, 0,
+                List.of(HealthHookInstaller.Group.SLEEP_DELETE)).incomplete());
+        assertTrue(new HealthHookInstaller.Result(1, 1, List.of()).incomplete());
+        assertFalse(new HealthHookInstaller.Result(1, 0, List.of()).incomplete());
     }
 }

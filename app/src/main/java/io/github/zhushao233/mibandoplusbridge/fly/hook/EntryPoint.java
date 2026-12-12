@@ -41,6 +41,7 @@ public final class EntryPoint extends XposedModule {
     private static final AtomicBoolean installed = new AtomicBoolean();
     private static final AtomicBoolean healthInstalled = new AtomicBoolean();
     private static final HealthHookInstaller WRITE_HOOKS = new HealthHookInstaller();
+    private static final long[] WRITE_RETRY_MS = { 3_000L, 10_000L, 20_000L };
 
     private final List<Target> targets = new CopyOnWriteArrayList<>();
     private String processName = "";
@@ -355,8 +356,9 @@ public final class EntryPoint extends XposedModule {
                 main, sportDaemon, transport, false);
         ok += initialWrite.installed();
         fail += initialWrite.failed();
-        if (!main && !initialWrite.deferred().isEmpty()) {
+        if (!main && initialWrite.incomplete()) {
             awaitHostMapReady(context, loader, process, main, sportDaemon, transport);
+            awaitWriteHooksReady(context, loader, process, sportDaemon, transport, 0);
         }
         if (main) {
             HostMap.scanAsync(context, HEALTH_PACKAGE, "health-main",
@@ -451,6 +453,32 @@ public final class EntryPoint extends XposedModule {
                         + " deferred=" + retry.deferred().size());
             }
         }, new IntentFilter(HOST_MAP_READY), null, null, Context.RECEIVER_NOT_EXPORTED);
+    }
+
+    private static void awaitWriteHooksReady(Context context, ClassLoader loader, String process,
+            boolean sportDaemon, boolean transport, int attempt) {
+        if (attempt >= WRITE_RETRY_MS.length) return;
+        HookRuntime.main().postDelayed(() -> {
+            HostMap.prime(context);
+            HealthHookInstaller.Result retry = installWriteHooks(context, loader, process,
+                    false, sportDaemon, transport, true);
+            probe("OHEALTH_HOOKS_WRITE_RETRY process=" + process
+                    + " trigger=host-map-timer attempt=" + (attempt + 1)
+                    + " installed=" + retry.installed()
+                    + " failed=" + retry.failed()
+                    + " deferred=" + retry.deferred().size());
+            if (!retry.incomplete()) return;
+            if (attempt + 1 < WRITE_RETRY_MS.length) {
+                awaitWriteHooksReady(context, loader, process,
+                        sportDaemon, transport, attempt + 1);
+                return;
+            }
+            logWriteDeferred(process, retry.deferred(), "map-not-ready");
+            if (retry.failed() > 0) {
+                probe("HOST_MAP_WRITE_DEFERRED process=" + process
+                        + " reason=install-failed failed=" + retry.failed());
+            }
+        }, WRITE_RETRY_MS[attempt]);
     }
 
     private static void installWriteHook(Context context, ClassLoader loader,
