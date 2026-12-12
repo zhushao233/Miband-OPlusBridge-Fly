@@ -69,6 +69,7 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          prerelease: ${{ contains(github.ref_name, '-rc') }}
           body_path: release-notes.md
           files: |
             app/build/outputs/apk/release/app-release.apk
