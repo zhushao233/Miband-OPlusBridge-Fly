@@ -7,6 +7,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
 import io.github.zhushao233.mibandoplusbridge.fly.hook.xposed.XC_MethodHook;
 import io.github.zhushao233.mibandoplusbridge.fly.hook.xposed.XposedHelpers;
 import io.github.zhushao233.mibandoplusbridge.fly.integration.HostNotifyProvider;
@@ -24,7 +29,17 @@ public final class OHealthFindPhoneHook {
             "com.heytap.health.device.tab.itemview.wearable.MenuFindDeviceItem";
     private static final String FIND_ROW_6117 =
             "com.heytap.health.device.tab.itemview.wearable.f0";
+    private static final long RING_PULSE_MS = 1_000;
+    private static final long RING_LIMIT_MS = 60_000;
+    private static final long RING_VIBRATE_MS = 2_000;
+    private static final long RING_VIBRATE_PERIOD_MS = 2_500;
     private static boolean findingWatch;
+    private static Handler ringHandler;
+    private static Runnable ringPulse;
+    private static boolean ringActive;
+    private static long ringDeadline;
+    private static Vibrator ringVibrator;
+    private static long lastRingVibrate;
 
     private OHealthFindPhoneHook() {}
 
@@ -35,8 +50,8 @@ public final class OHealthFindPhoneHook {
         HookRuntime.receive(app, new BroadcastReceiver() {
             @Override public void onReceive(Context receiverContext, Intent intent) {
                 if (intent == null || !FindPhone.ACTION.equals(intent.getAction())) return;
-                if (intent.getBooleanExtra("start", false)) play(loader);
-                else stop(loader);
+                if (intent.getBooleanExtra("start", false)) startRing(loader, receiverContext);
+                else stopRing(loader);
             }
         }, filter, FindPhone.PERMISSION, null, Context.RECEIVER_EXPORTED);
         XC_MethodHook click = new XC_MethodHook() {
@@ -72,19 +87,81 @@ public final class OHealthFindPhoneHook {
         }
     }
 
-    private static void play(ClassLoader loader) {
+    private static void startRing(ClassLoader loader, Context context) {
+        Handler current = ringHandler;
+        if (current == null) {
+            current = new Handler(Looper.getMainLooper());
+            ringHandler = current;
+        }
+        final Handler handler = current;
+        if (ringPulse != null) handler.removeCallbacks(ringPulse);
+        ringActive = true;
+        ringDeadline = SystemClock.elapsedRealtime() + RING_LIMIT_MS;
+        ringVibrator = context.getSystemService(Vibrator.class);
+        lastRingVibrate = 0;
+        HookRuntime.log("FIND_PHONE ring start");
+        ringPulse = new Runnable() {
+            @Override public void run() {
+                if (!ringActive) return;
+                if (SystemClock.elapsedRealtime() >= ringDeadline) {
+                    stopRing(loader);
+                    return;
+                }
+                if (!play(loader)) {
+                    ringActive = false;
+                    stopVibration();
+                    return;
+                }
+                vibrateRing();
+                handler.postDelayed(this, RING_PULSE_MS);
+            }
+        };
+        handler.post(ringPulse);
+    }
+
+    private static void stopRing(ClassLoader loader) {
+        ringActive = false;
+        if (ringHandler != null && ringPulse != null) {
+            ringHandler.removeCallbacks(ringPulse);
+        }
+        ringPulse = null;
+        stop(loader);
+        stopVibration();
+        HookRuntime.log("FIND_PHONE ring stop");
+    }
+
+    private static void vibrateRing() {
+        long now = SystemClock.elapsedRealtime();
+        if (ringVibrator == null || !ringVibrator.hasVibrator()
+                || now - lastRingVibrate < RING_VIBRATE_PERIOD_MS) {
+            return;
+        }
+        lastRingVibrate = now;
+        ringVibrator.vibrate(VibrationEffect.createOneShot(
+                RING_VIBRATE_MS, VibrationEffect.DEFAULT_AMPLITUDE));
+    }
+
+    private static void stopVibration() {
+        if (ringVibrator != null) ringVibrator.cancel();
+        ringVibrator = null;
+        lastRingVibrate = 0;
+    }
+
+    private static boolean play(ClassLoader loader) {
         try {
             Object handler = XposedHelpers.newInstance(XposedHelpers.findClass(HANDLER, loader));
             XposedHelpers.callMethod(handler, "playRing");
-            return;
+            return true;
         } catch (Throwable renamed) { }
         try {
             Class<?> handler = XposedHelpers.findClass(HANDLER_6117, loader);
             java.lang.reflect.Method ring = handler.getDeclaredMethod("a", String.class);
             ring.setAccessible(true);
             ring.invoke(null, (Object) null);
+            return true;
         } catch (Throwable failure) {
             HookRuntime.log("FIND_PHONE native unavailable");
+            return false;
         }
     }
 
