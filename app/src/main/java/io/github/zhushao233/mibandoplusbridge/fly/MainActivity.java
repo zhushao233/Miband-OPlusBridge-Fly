@@ -818,9 +818,8 @@ public final class MainActivity extends AppCompatActivity {
         boolean granted = HealthConnectSync.permissionsGranted(this);
         boolean running = HealthConnectSync.running();
         boolean official = HealthConnectPolicy.officialAvailable(this);
-        boolean advanced = HealthConnectPolicy.advancedOptIn(this);
-        boolean mirror = HealthConnectPolicy.shouldMirror(enabled, official, advanced);
-        if (official && !advanced) {
+        boolean mirror = HealthConnectPolicy.shouldMirror(enabled, official);
+        if (official) {
             healthConnectRow.setVisibility(View.GONE);
             if (healthConnectSyncButton != null) {
                 healthConnectSyncButton.setVisibility(View.GONE);

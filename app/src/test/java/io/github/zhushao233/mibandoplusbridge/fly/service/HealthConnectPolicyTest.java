@@ -9,18 +9,17 @@ public final class HealthConnectPolicyTest {
     @Test public void oldHostsKeepTheUserSwitch() {
         assertFalse(HealthConnectPolicy.officialHealthConnectAvailable(6_093_700L, false));
         assertTrue(HealthConnectPolicy.officialHealthConnectAvailable(6_093_700L, true));
-        assertTrue(HealthConnectPolicy.shouldMirror(true, false, false));
+        assertTrue(HealthConnectPolicy.shouldMirror(true, false));
     }
 
     @Test public void officialHealthConnectStopsAutomaticMirroring() {
         assertTrue(HealthConnectPolicy.officialHealthConnectAvailable(6_111_100L, false));
-        assertFalse(HealthConnectPolicy.shouldMirror(true, true, false));
-        assertTrue(HealthConnectPolicy.shouldMirror(true, true, true));
+        assertFalse(HealthConnectPolicy.shouldMirror(true, true));
     }
 
     @Test public void aDisabledUserSwitchAlwaysWins() {
-        assertFalse(HealthConnectPolicy.shouldMirror(false, false, false));
-        assertFalse(HealthConnectPolicy.shouldMirror(false, true, true));
+        assertFalse(HealthConnectPolicy.shouldMirror(false, false));
+        assertFalse(HealthConnectPolicy.shouldMirror(false, true));
     }
 
     @Test public void migrationRunsOnceAndOnlyAfterOfficialTakeover() {

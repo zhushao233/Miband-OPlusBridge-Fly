@@ -16,7 +16,6 @@ import io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs;
 public final class HealthConnectPolicy {
     static final long OFFICIAL_HEALTH_CONNECT_VERSION_CODE = 6_111_100L;
     private static final String PREFS = "health-connect";
-    private static final String KEY_ADVANCED = "advancedOptIn";
     private static final String KEY_MIGRATED = "officialTakeoverMigrated";
     private static final String HEALTH_RATIONALE_ACTION =
             "androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE";
@@ -28,13 +27,9 @@ public final class HealthConnectPolicy {
         return hostVersionCode >= OFFICIAL_HEALTH_CONNECT_VERSION_CODE || componentPresent;
     }
 
-    /**
-     * Old hosts follow the user switch. A host with its own Health Connect integration only
-     * mirrors after an explicit advanced opt-in.
-     */
-    public static boolean shouldMirror(boolean userEnabled, boolean officialAvailable,
-            boolean advancedOptIn) {
-        return userEnabled && (!officialAvailable || advancedOptIn);
+    /** Old hosts follow the user switch. A host with its own Health Connect integration wins. */
+    public static boolean shouldMirror(boolean userEnabled, boolean officialAvailable) {
+        return userEnabled && !officialAvailable;
     }
 
     public static long hostVersionCode(Context context) {
@@ -53,18 +48,8 @@ public final class HealthConnectPolicy {
                 hasOfficialHealthConnectComponent(context));
     }
 
-    public static boolean advancedOptIn(Context context) {
-        return context != null
-                && LocalPrefs.open(context, PREFS).getBoolean(KEY_ADVANCED, false);
-    }
-
-    public static boolean setAdvancedOptIn(Context context, boolean enabled) {
-        if (context == null) return false;
-        return LocalPrefs.open(context, PREFS).edit().putBoolean(KEY_ADVANCED, enabled).commit();
-    }
-
     public static boolean shouldMirror(Context context, boolean userEnabled) {
-        return shouldMirror(userEnabled, officialAvailable(context), advancedOptIn(context));
+        return shouldMirror(userEnabled, officialAvailable(context));
     }
 
     /**
