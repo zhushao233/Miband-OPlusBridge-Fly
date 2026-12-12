@@ -165,6 +165,7 @@ final class OHealthSleepWriter {
         int cached = 0;
         int held = 0;
         int failed = 0;
+        boolean retryNeeded = false;
         for (OHealthSleepPlan.Day day : days) {
             if (!account.equals(host.account())) throw new SecurityException("IMPORT_ACCOUNT_CHANGED");
             String signature = dayFingerprint(day, hasBreathForDay(context, account, queued, day));
@@ -189,6 +190,7 @@ final class OHealthSleepWriter {
             } catch (SecurityException paused) {
                 throw paused;
             } catch (IllegalStateException heldDay) {
+                if (retryableDayFailure(heldDay)) retryNeeded = true;
                 String reason = heldDay.getMessage();
                 if (reason != null && reason.startsWith("SLEEP_SEGMENT_UNCONFIRMED")) {
                     held++;
@@ -200,6 +202,7 @@ final class OHealthSleepWriter {
                     OHealthDeviceHook.traceLine(context, line);
                 }
             } catch (Exception | LinkageError failedDay) {
+                if (retryableDayFailure(failedDay)) retryNeeded = true;
                 failed++;
                 String line = "OHEALTH_SLEEP_DAY_FAILED date=" + day.date() + " "
                         + failedDay.getClass().getSimpleName()
@@ -211,6 +214,13 @@ final class OHealthSleepWriter {
         HookRuntime.log("OHEALTH_SLEEP_IMPORT days=" + days.size()
                 + " inserted=" + inserted + " skipped=" + skipped
                 + " cached=" + cached + " held=" + held + " failed=" + failed);
+        if (retryNeeded) throw new IllegalStateException("SLEEP_IMPORT_RETRY");
+    }
+
+    static boolean retryableDayFailure(Throwable failure) {
+        String reason = failure == null ? null : failure.getMessage();
+        return "IMPORT_READ_FAILED_100015".equals(reason)
+                || "IMPORT_READ_FAILED_100003".equals(reason);
     }
 
     private boolean hasBreathForDay(Context context, String account, String queued, OHealthSleepPlan.Day day) {

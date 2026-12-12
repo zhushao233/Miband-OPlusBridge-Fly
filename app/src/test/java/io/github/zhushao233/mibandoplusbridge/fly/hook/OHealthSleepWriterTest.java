@@ -4,6 +4,7 @@ package io.github.zhushao233.mibandoplusbridge.fly.hook;
 import java.util.List;
 import org.junit.Test;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public final class OHealthSleepWriterTest {
@@ -90,5 +91,14 @@ public final class OHealthSleepWriterTest {
         assertEquals(60_000L, plan.insert.get(0).startMs());
         assertEquals(1, plan.delete.size());
         assertEquals(0L, plan.delete.get(0).startMs());
+    }
+
+    @Test public void databaseBindPendingIsRetryable() {
+        assertTrue(OHealthSleepWriter.retryableDayFailure(
+                new IllegalStateException("IMPORT_READ_FAILED_100015")));
+        assertTrue(OHealthSleepWriter.retryableDayFailure(
+                new IllegalStateException("IMPORT_READ_FAILED_100003")));
+        assertFalse(OHealthSleepWriter.retryableDayFailure(
+                new IllegalStateException("SLEEP_SEGMENT_UNCONFIRMED")));
     }
 }

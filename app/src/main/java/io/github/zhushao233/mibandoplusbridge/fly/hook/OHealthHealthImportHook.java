@@ -834,7 +834,8 @@ public final class OHealthHealthImportHook {
                 || "IMPORT_NOT_READY".equals(reason)
                 || "SLEEP_IMPORT_NOT_READY".equals(reason)
                 || "IMPORT_READ_FAILED_100015".equals(reason)
-                || "IMPORT_READ_FAILED_100003".equals(reason);
+                || "IMPORT_READ_FAILED_100003".equals(reason)
+                || "SLEEP_IMPORT_RETRY".equals(reason);
     }
 
     private static Throwable unwrap(Throwable failure) {
