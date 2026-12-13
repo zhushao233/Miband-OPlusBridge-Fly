@@ -5,13 +5,13 @@
 **Miband-OPlusBridge-Fly** 是 [Miband-OPlusBridge](https://github.com/MiaM1ku/Miband-OPlusBridge) 的独立分支，包名为
 `io.github.zhushao233.mibandoplusbridge.fly`。
 
+LSP仓库: https://github.com/Xposed-Modules-Repo/io.github.zhushao233.mibandoplusbridge.fly
+
 把小米运动健康能用 **SPP** 连上的手环接到 ColorOS **设备空间** 和 **OPPO 健康**。
 
 在设备空间里管理手环、查看连接与电量，并把步数、心率、静息心率、步行平均心率、睡眠写入 OPPO 健康。
 手机通知和来电转到手环，当前播放走 OPPO 健康自己的音乐控制。支持小米手环 8 及之后的型号。
 
-第一次使用请先阅读 [用户手册](docs/USER_MANUAL.md)，其中包含安装、首次设置、日常使用、
-健康同步、工具配置和常见问题。
 
 完整兼容范围与验证状态见 [设备支持列表](DEVICE_SUPPORT.md)。
 
@@ -114,7 +114,7 @@ Health Connect，不改变 OPPO 健康原有的写入链路，也不依赖新的
 相对原始上游，本仓库包含以下已经合入的二次开发：
 
 - **独立发行**：新的 `applicationId`、启动器名称「米系穿戴桥接」（关于页显示全名
-  「米系穿戴桥接·飞跃版」）、版本号 `1.16.0-rc.1`，更新检查指向本仓库 Releases。
+  「米系穿戴桥接·飞跃版」）、版本号 `1.16.0`，更新检查指向本仓库 Releases。
 - **COUI 界面翻新**（原 fork PR #12，随 1.13.0 合入）：ColorOS 17 风格底栏、模糊顶栏、
   大标题折叠、短页面折叠、越界回弹与跟手位移；`coui/` 为 COUI-Kit 的本地源码 fork。
 - **手环语音助手**（原 fork PR #11，随 1.14.0 合入）：AIVS 指令编解码、Opus 解码与本地语音活动检测、
@@ -127,7 +127,7 @@ Health Connect，不改变 OPPO 健康原有的写入链路，也不依赖新的
 | --- | --- | --- |
 | 包名 | `io.github.miam1ku.mibandoplusbridge` | `io.github.zhushao233.mibandoplusbridge.fly` |
 | 应用名 | 米系穿戴桥接 | 米系穿戴桥接·飞跃版 |
-| 版本号 | 上游版本号 | `1.16.0-rc.1`（Fly 独立编号，与上游版本不可直接比较） |
+| 版本号 | 上游版本号 | `1.16.0`（Fly 独立编号，与上游版本不可直接比较） |
 | 数据 | 旧包独立保存 | 新包独立保存，需要重新导入绑定 |
 
 两个包名不同，技术上可以同时安装，但同一时间通常只能有一个模块实例运行。
@@ -180,8 +180,8 @@ OPLUSBAND_KEY_PASSWORD
 Debug 与 Release APK，并把两者发布到本仓库的 Releases：
 
 ```bash
-git tag -a 145-1.16.0-rc.1 -m "1.16.0-rc.1（145）"
-git push origin 145-1.16.0-rc.1
+git tag -a 147-1.16.0 -m "1.16.0（147）"
+git push origin 147-1.16.0
 ```
 
 仓库 Secrets 需要配置：
