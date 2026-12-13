@@ -64,6 +64,11 @@ public final class OHealthHealthImportHook {
     private final AtomicBoolean modernRestored = new AtomicBoolean();
     private final AtomicBoolean loginTokenScheduled = new AtomicBoolean();
     private final AtomicBoolean tokenClearGuarded = new AtomicBoolean();
+    private final AtomicLong tokenPersistGeneration = new AtomicLong();
+    private final AtomicReference<TokenPersistSession> tokenPersistSession =
+            new AtomicReference<>();
+    private final AtomicReference<String> tokenOwnerAccount = new AtomicReference<>();
+    private final AtomicBoolean tokenOwnerBlocked = new AtomicBoolean();
     private long retryAfter;
     private boolean stressZerosCleared;
     private String lastFailure;
@@ -266,6 +271,12 @@ public final class OHealthHealthImportHook {
         host.publishedAccount = account;
         if (!Objects.equals(previous, account)) {
             accountEpoch.incrementAndGet();
+            legacyToken.invalidate();
+            // Keep the last known owner so a stored token cannot be replayed for the next account.
+            if (!usableAccount(tokenOwnerAccount.get()) && usableAccount(previous)) {
+                tokenOwnerAccount.compareAndSet(null, previous);
+            }
+            cancelTokenPersist(previous == null ? "account-missing" : "account-changed");
             String seen = account;
             worker.post(() -> adoptAccount(seen));
         }
@@ -728,9 +739,19 @@ public final class OHealthHealthImportHook {
 
     private void scheduleTokenPersist() {
         if (worker == null || !loginTokenScheduled.compareAndSet(false, true)) return;
+        String account = currentAccount();
+        if (!usableAccount(account)) {
+            loginTokenScheduled.set(false);
+            HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_PERSIST_SKIPPED reason=account-missing");
+            return;
+        }
+        long generation = tokenPersistGeneration.incrementAndGet();
+        long epoch = accountEpoch.get();
+        TokenPersistSession session = new TokenPersistSession(account, epoch, generation);
+        tokenPersistSession.set(session);
         HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_PERSIST_SCHEDULED");
         for (long delay : new long[] {800L, 2_500L, 6_000L, 12_000L}) {
-            worker.postDelayed(() -> persistToken(delay), delay);
+            worker.postDelayed(() -> persistToken(delay, session), delay);
         }
     }
 
@@ -739,8 +760,24 @@ public final class OHealthHealthImportHook {
      * writes account_token/account_device_id into health_share_preference. Callers only see the
      * boolean "present" result; the token value never enters a log line.
      */
-    private void persistToken(long delay) {
-        if (storedAccountToken() != null) {
+    private void persistToken(long delay, TokenPersistSession session) {
+        if (tokenPersistSession.get() != session
+                || generationChanged(session.generation)) {
+            return;
+        }
+        boolean storedLogin = storedLoginFlag();
+        boolean accountPresent = usableAccount(currentAccount());
+        boolean accountMatches = accountPresent && persistAccountMatches(session.account);
+        String skip = tokenPersistSkipReason(storedLogin, accountPresent, accountMatches,
+                session.accountEpoch == accountEpoch.get());
+        if (skip != null) {
+            cancelTokenPersist(skip);
+            return;
+        }
+        if (!tokenOwnerBlocked.get() && storedAccountToken() != null) {
+            tokenOwnerAccount.set(session.account);
+            tokenOwnerBlocked.set(false);
+            finishTokenPersist(session);
             if (tokenFallbackLogged.compareAndSet(false, true)) {
                 HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_PERSISTED delay=" + delay);
             }
@@ -748,6 +785,7 @@ public final class OHealthHealthImportHook {
         }
         Object manager = accountBridge.accountManager();
         if (manager == null) {
+            finishTokenPersist(session);
             HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_PERSIST_SKIPPED delay=" + delay
                     + " reason=no-manager");
             return;
@@ -759,12 +797,68 @@ public final class OHealthHealthImportHook {
             Object delegate = lazy.getClass().getMethod("getValue").invoke(lazy);
             delegate.getClass().getMethod("b").invoke(delegate);
             boolean present = storedAccountToken() != null;
+            tokenOwnerAccount.set(present ? session.account : null);
+            if (present) {
+                tokenOwnerBlocked.set(false);
+            }
+            finishTokenPersist(session);
             HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_PERSIST_FETCH delay=" + delay
                     + " present=" + present);
         } catch (Throwable failure) {
+            finishTokenPersist(session);
             Throwable cause = failure.getCause() == null ? failure : failure.getCause();
             HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_PERSIST_FAILED delay=" + delay
                     + " " + cause.getClass().getSimpleName());
+        }
+    }
+
+    private boolean generationChanged(long generation) {
+        return tokenPersistGeneration.get() != generation;
+    }
+
+    private void finishTokenPersist(TokenPersistSession session) {
+        tokenPersistSession.compareAndSet(session, null);
+        tokenPersistGeneration.incrementAndGet();
+        loginTokenScheduled.set(false);
+    }
+
+    private void cancelTokenPersist(String reason) {
+        TokenPersistSession session = tokenPersistSession.getAndSet(null);
+        tokenPersistGeneration.incrementAndGet();
+        loginTokenScheduled.set(false);
+        if (session != null) {
+            HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_PERSIST_SKIPPED reason=" + reason);
+        }
+    }
+
+    static String tokenPersistSkipReason(boolean storedLogin, boolean accountPresent,
+            boolean accountMatches, boolean epochMatches) {
+        if (!storedLogin) return "logout";
+        if (!accountPresent) return "account-missing";
+        if (!accountMatches || !epochMatches) return "account-changed";
+        return null;
+    }
+
+    private boolean persistAccountMatches(String expected) {
+        String live = accountBridge.readSsoid();
+        String stored = accountBridge.readStoredSsoid();
+        if (!usableAccount(live) && !usableAccount(stored)) return false;
+        if (usableAccount(live) && !OHealthLegacyToken.sameAccount(expected, live)) return false;
+        if (usableAccount(stored) && !OHealthLegacyToken.sameAccount(expected, stored)) {
+            return false;
+        }
+        return true;
+    }
+
+    static final class TokenPersistSession {
+        final String account;
+        final long accountEpoch;
+        final long generation;
+
+        TokenPersistSession(String account, long accountEpoch, long generation) {
+            this.account = account;
+            this.accountEpoch = accountEpoch;
+            this.generation = generation;
         }
     }
 
@@ -779,14 +873,35 @@ public final class OHealthHealthImportHook {
             Class<?> prefsType = Class.forName("com.heytap.health.base.sp.k0", false, loader);
             XposedBridge.hookAllMethods(prefsType, "w", new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
-                    if (param.args.length != 2
-                            || !"account_token".equals(String.valueOf(param.args[0]))) {
-                        return;
-                    }
+                    if (param.args.length != 2) return;
+                    String key = String.valueOf(param.args[0]);
                     Object value = param.args[1];
+                    if ("login_status".equals(key) && Boolean.FALSE.equals(value)) {
+                        cancelTokenPersist("logout");
+                        legacyToken.invalidate();
+                        tokenOwnerAccount.set(null);
+                        tokenOwnerBlocked.set(true);
+                    } else if ("user_ssoid".equals(key)) {
+                        String next = value instanceof String text ? text : null;
+                        if (!OHealthLegacyToken.sameAccount(next, tokenOwnerAccount.get())) {
+                            cancelTokenPersist("account-changed");
+                            legacyToken.invalidate();
+                            if (!usableAccount(tokenOwnerAccount.get())) {
+                                String previous = accountBridge.readStoredSsoid();
+                                if (usableAccount(previous)
+                                        && !OHealthLegacyToken.sameAccount(previous, next)) {
+                                    tokenOwnerAccount.compareAndSet(null, previous);
+                                } else {
+                                    tokenOwnerBlocked.set(true);
+                                }
+                            }
+                        }
+                    }
+                    if (!"account_token".equals(key)) return;
                     if (value != null && !String.valueOf(value).isBlank()) return;
-                    if (storedAccountToken() == null || !storedLoginFlag()
-                            || !accountStillSigned()) {
+                    if (!shouldGuardTokenClear(storedAccountToken() != null,
+                            storedLoginFlag(), accountStillSigned(),
+                            tokenOwnerAccount.get(), currentAccount())) {
                         return;
                     }
                     param.setResult(null);
@@ -802,15 +917,32 @@ public final class OHealthHealthImportHook {
         }
     }
 
+    static boolean shouldGuardTokenClear(boolean hasToken, boolean storedLogin,
+            boolean stillSigned, String ownerAccount, String currentAccount) {
+        return hasToken && storedLogin && stillSigned
+                && OHealthLegacyToken.sameAccount(ownerAccount, currentAccount);
+    }
+
     private void applyTokenFallback(XC_MethodHook.MethodHookParam param) {
         Object current = param.getResult();
         String original = current == null ? null : String.valueOf(current);
         if (original != null && !original.isBlank()) return;
-        String stored = storedTokenForFallback(storedAccountToken(), storedLoginFlag());
+        boolean storedLogin = storedLoginFlag();
+        if (!storedLogin) {
+            legacyToken.invalidate();
+            tokenOwnerAccount.set(null);
+        }
+        String account = currentAccount();
+        String stored = storedTokenForFallback(storedAccountToken(), storedLogin,
+                tokenOwnerBlocked.get(), tokenOwnerAccount.get(), account);
         String legacy = stored == null ? legacyTokenIfEligible() : null;
         String chosen = OHealthLegacyToken.choose(original, stored, legacy, true);
         if (chosen != null && !chosen.isBlank() && !chosen.equals(original)) {
             param.setResult(chosen);
+            if (stored != null) {
+                if (usableAccount(account)) tokenOwnerAccount.set(account);
+                tokenOwnerBlocked.set(false);
+            }
             if (stored != null && tokenFallbackLogged.compareAndSet(false, true)) {
                 HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_STORED");
                 OHealthDeviceHook.traceLine(context, "OHEALTH_ACCOUNT_TOKEN_STORED");
@@ -827,8 +959,13 @@ public final class OHealthHealthImportHook {
      * An explicit logout clears login_status; its old token must not be replayed even if the
      * clear guard kept the preference around while the logout write was in flight.
      */
-    static String storedTokenForFallback(String stored, boolean storedLogin) {
-        if (stored == null || stored.isBlank() || !storedLogin) return null;
+    static String storedTokenForFallback(String stored, boolean storedLogin, boolean blocked,
+            String ownerAccount, String currentAccount) {
+        if (stored == null || stored.isBlank() || !storedLogin || blocked) return null;
+        if (usableAccount(ownerAccount)
+                && !OHealthLegacyToken.sameAccount(ownerAccount, currentAccount)) {
+            return null;
+        }
         return stored;
     }
 
@@ -880,6 +1017,13 @@ public final class OHealthHealthImportHook {
         }
     }
 
+    private String currentAccount() {
+        String live = accountBridge.readSsoid();
+        if (usableAccount(live)) return live;
+        String stored = accountBridge.readStoredSsoid();
+        return usableAccount(stored) ? stored : null;
+    }
+
     private boolean touristMode() {
         try {
             Class<?> helper = Class.forName(
@@ -901,18 +1045,25 @@ public final class OHealthHealthImportHook {
     }
 
     private String legacyTokenIfEligible() {
-        boolean agentLogin = legacyToken.isLogin(context);
-        String token = legacyToken.token(context);
         boolean storedLogin = storedLoginFlag();
-        boolean usableSsoid = usableStoredAccount();
+        String account = currentAccount();
+        boolean usableSsoid = usableAccount(account);
         boolean tourist = touristMode();
         int acState = accountBridge.readAcState(context);
+        OHealthLegacyToken.Snapshot snapshot = storedLogin && usableSsoid && !tourist
+                && acState != 2 ? legacyToken.snapshot(context, account) : null;
+        boolean agentLogin = snapshot != null && snapshot.login();
+        String token = snapshot == null ? null : snapshot.token();
+        boolean accountMatches = snapshot != null && snapshot.matches(account);
         boolean eligible = OHealthLegacyToken.eligible(
-                storedLogin, usableSsoid, tourist, acState, agentLogin);
+                storedLogin, usableSsoid, tourist, acState, agentLogin, accountMatches);
+        if (!eligible) legacyToken.invalidate();
         boolean present = token != null;
         boolean used = eligible && present;
         if (legacyTokenLogged.compareAndSet(false, true)) {
-            String line = "OHEALTH_ACCOUNT_LEGACY_TOKEN present=" + present + " used=" + used;
+            String line = "OHEALTH_ACCOUNT_LEGACY_TOKEN present=" + present + " used=" + used
+                    + " account=" + (accountMatches ? "match" : "mismatch")
+                    + " source=" + legacyToken.unavailableReason();
             HookRuntime.log(line);
             OHealthDeviceHook.traceLine(context, line);
         }

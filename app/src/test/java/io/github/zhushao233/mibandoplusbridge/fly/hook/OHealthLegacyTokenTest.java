@@ -11,14 +11,23 @@ import static org.junit.Assert.assertTrue;
 public final class OHealthLegacyTokenTest {
 
     @Test public void eligibilityRequiresEverySafeCondition() {
-        assertTrue(OHealthLegacyToken.eligible(true, true, false, 0, true));
-        assertTrue(OHealthLegacyToken.eligible(true, true, false, 1, true));
-        assertTrue(OHealthLegacyToken.eligible(true, true, false, -1, true));
-        assertFalse(OHealthLegacyToken.eligible(true, true, false, 2, true));
-        assertFalse(OHealthLegacyToken.eligible(true, true, true, 0, true));
-        assertFalse(OHealthLegacyToken.eligible(false, true, false, 0, true));
-        assertFalse(OHealthLegacyToken.eligible(true, false, false, 0, true));
-        assertFalse(OHealthLegacyToken.eligible(true, true, false, 0, false));
+        assertTrue(OHealthLegacyToken.eligible(true, true, false, 0, true, true));
+        assertTrue(OHealthLegacyToken.eligible(true, true, false, 1, true, true));
+        assertTrue(OHealthLegacyToken.eligible(true, true, false, -1, true, true));
+        assertFalse(OHealthLegacyToken.eligible(true, true, false, 2, true, true));
+        assertFalse(OHealthLegacyToken.eligible(true, true, true, 0, true, true));
+        assertFalse(OHealthLegacyToken.eligible(false, true, false, 0, true, true));
+        assertFalse(OHealthLegacyToken.eligible(true, false, false, 0, true, true));
+        assertFalse(OHealthLegacyToken.eligible(true, true, false, 0, false, true));
+        assertFalse(OHealthLegacyToken.eligible(true, true, false, 0, true, false));
+    }
+
+    @Test public void legacyAccountMustMatchExactly() {
+        assertTrue(OHealthLegacyToken.sameAccount("account-a", "account-a"));
+        assertFalse(OHealthLegacyToken.sameAccount("account-a", "account-b"));
+        assertFalse(OHealthLegacyToken.sameAccount("account-a", null));
+        assertFalse(OHealthLegacyToken.sameAccount(null, "account-a"));
+        assertFalse(OHealthLegacyToken.sameAccount("", ""));
     }
 
     @Test public void originalAndStoredTokensKeepPrecedence() {
@@ -41,7 +50,7 @@ public final class OHealthLegacyTokenTest {
     @Test public void missingLegacyAgentSkipsSafely() {
         OHealthLegacyToken token = OHealthLegacyToken.resolve(getClass().getClassLoader());
         assertFalse(token.available());
-        assertFalse(token.isLogin(null));
-        assertNull(token.token(null));
+        assertNull(token.snapshot(null, "account-a"));
+        token.invalidate();
     }
 }

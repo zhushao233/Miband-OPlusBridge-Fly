@@ -4,11 +4,13 @@ package io.github.zhushao233.mibandoplusbridge.fly.hook;
 import android.content.Context;
 import android.os.SystemClock;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 /**
  * Read-only view of the account SDK bundled with OPPO Health. The wrapper's getToken only returns
- * the cached IpcAccountEntity.authToken; it does not start a login or write account preferences.
+ * the cached account entity/authToken; it does not start a login or write account preferences.
+ * The token is only accepted when the same account entity reports the current SSO.
  */
 final class OHealthLegacyToken {
     private static final String CLASS = "com.heytap.usercenter.accountsdk.AccountAgentWrapper";
@@ -17,7 +19,7 @@ final class OHealthLegacyToken {
 
     private final Constructor<?> constructor;
     private final Method isLogin;
-    private final Method getToken;
+    private final Method getAccountEntity;
     private final String unavailable;
 
     private Object agent;
@@ -25,13 +27,14 @@ final class OHealthLegacyToken {
     private long checkedAt;
     private boolean cachedLogin;
     private String cachedToken;
+    private String cachedAccount;
     private boolean cached;
 
-    private OHealthLegacyToken(Constructor<?> constructor, Method isLogin, Method getToken,
+    private OHealthLegacyToken(Constructor<?> constructor, Method isLogin, Method getAccountEntity,
             String unavailable) {
         this.constructor = constructor;
         this.isLogin = isLogin;
-        this.getToken = getToken;
+        this.getAccountEntity = getAccountEntity;
         this.unavailable = unavailable;
     }
 
@@ -40,7 +43,7 @@ final class OHealthLegacyToken {
             Class<?> type = Class.forName(CLASS, false, loader);
             return new OHealthLegacyToken(type.getConstructor(),
                     type.getMethod("isLogin", Context.class, String.class),
-                    type.getMethod("getToken", Context.class, String.class), null);
+                    type.getMethod("getAccountEntity", Context.class, String.class), null);
         } catch (Throwable missing) {
             return new OHealthLegacyToken(null, null, null,
                     missing.getClass().getSimpleName());
@@ -57,8 +60,14 @@ final class OHealthLegacyToken {
 
     /** Pure gate for the legacy token fallback. */
     static boolean eligible(boolean storedLogin, boolean usableSsoid, boolean tourist,
-            int acState, boolean agentLogin) {
-        return storedLogin && usableSsoid && !tourist && acState != 2 && agentLogin;
+            int acState, boolean agentLogin, boolean accountMatches) {
+        return storedLogin && usableSsoid && !tourist && acState != 2 && agentLogin
+                && accountMatches;
+    }
+
+    static boolean sameAccount(String expected, String actual) {
+        return expected != null && actual != null
+                && !expected.isBlank() && expected.equals(actual);
     }
 
     /**
@@ -72,33 +81,100 @@ final class OHealthLegacyToken {
         return original;
     }
 
-    synchronized boolean isLogin(Context context) {
-        refresh(context);
-        return cached && cachedLogin;
+    /**
+     * Reads login state, account SSO and token from one account entity snapshot. The token is
+     * discarded when the entity belongs to another account.
+     */
+    synchronized Snapshot snapshot(Context context, String expectedAccount) {
+        if (!usableAccount(expectedAccount)) {
+            invalidateLocked();
+            return null;
+        }
+        refresh(context, expectedAccount);
+        if (!cached || !sameAccount(expectedAccount, cachedAccount)) {
+            invalidateLocked();
+            return null;
+        }
+        return new Snapshot(cachedLogin, cachedAccount, cachedToken);
     }
 
-    synchronized String token(Context context) {
-        refresh(context);
-        return cached ? cachedToken : null;
+    synchronized void invalidate() {
+        invalidateLocked();
     }
 
-    private void refresh(Context context) {
+    private void refresh(Context context, String expectedAccount) {
         if (unavailable != null) return;
         long now = SystemClock.elapsedRealtime();
-        if (cached && now - checkedAt < CACHE_MS) return;
+        if (cached && now - checkedAt < CACHE_MS
+                && sameAccount(expectedAccount, cachedAccount)) {
+            return;
+        }
         try {
             Context app = context == null ? null : context.getApplicationContext();
             appContext = app == null ? context : app;
             if (agent == null) agent = constructor.newInstance();
+            Object entity = getAccountEntity.invoke(agent, appContext, ACCOUNT);
+            String account = stringField(entity, "ssoid");
             cachedLogin = Boolean.TRUE.equals(isLogin.invoke(agent, appContext, ACCOUNT));
-            Object value = getToken.invoke(agent, appContext, ACCOUNT);
-            cachedToken = value instanceof String text && !text.isBlank() ? text : null;
+            cachedToken = stringField(entity, "authToken");
+            if (!sameAccount(expectedAccount, account)) {
+                invalidateLocked();
+                return;
+            }
+            cachedAccount = account;
             checkedAt = now;
             cached = true;
         } catch (Throwable failure) {
-            cached = false;
-            cachedLogin = false;
-            cachedToken = null;
+            invalidateLocked();
+        }
+    }
+
+    private static String stringField(Object target, String name) {
+        if (target == null) return null;
+        try {
+            Field field = target.getClass().getField(name);
+            Object value = field.get(target);
+            return value instanceof String text && !text.isBlank() ? text : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean usableAccount(String account) {
+        return account != null && !account.isBlank() && account.length() <= 512;
+    }
+
+    private void invalidateLocked() {
+        agent = null;
+        appContext = null;
+        checkedAt = 0;
+        cachedLogin = false;
+        cachedToken = null;
+        cachedAccount = null;
+        cached = false;
+    }
+
+    static final class Snapshot {
+        private final boolean login;
+        private final String account;
+        private final String token;
+
+        Snapshot(boolean login, String account, String token) {
+            this.login = login;
+            this.account = account;
+            this.token = token;
+        }
+
+        boolean login() {
+            return login;
+        }
+
+        String token() {
+            return token;
+        }
+
+        boolean matches(String expectedAccount) {
+            return sameAccount(expectedAccount, account);
         }
     }
 }

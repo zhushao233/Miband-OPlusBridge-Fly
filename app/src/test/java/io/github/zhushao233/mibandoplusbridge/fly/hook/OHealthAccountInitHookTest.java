@@ -19,4 +19,12 @@ public final class OHealthAccountInitHookTest {
         assertFalse(OHealthAccountInitHook.initSucceeded(false, false));
         assertTrue(OHealthAccountInitHook.initSucceeded(false, true));
     }
+
+    @Test public void wrapperFlagsRequireVerifiedInitAndWrapper() {
+        assertTrue(OHealthAccountInitHook.markEligible(true, true, true));
+        assertFalse(OHealthAccountInitHook.markEligible(false, true, true));
+        assertFalse(OHealthAccountInitHook.markEligible(true, false, true));
+        assertFalse(OHealthAccountInitHook.markEligible(true, true, false));
+        assertFalse(OHealthAccountInitHook.markEligible(true, false, false));
+    }
 }

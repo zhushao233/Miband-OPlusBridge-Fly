@@ -43,10 +43,53 @@ public final class OHealthHealthImportHookTest {
     }
 
     @Test public void storedTokenIsNotReplayedAfterExplicitLogout() {
-        assertEquals("token", OHealthHealthImportHook.storedTokenForFallback("token", true));
-        assertNull(OHealthHealthImportHook.storedTokenForFallback("token", false));
-        assertNull(OHealthHealthImportHook.storedTokenForFallback(null, true));
-        assertNull(OHealthHealthImportHook.storedTokenForFallback(" ", true));
+        assertEquals("token", OHealthHealthImportHook.storedTokenForFallback(
+                "token", true, false, "account-a", "account-a"));
+        assertNull(OHealthHealthImportHook.storedTokenForFallback(
+                "token", false, false, "account-a", "account-a"));
+        assertNull(OHealthHealthImportHook.storedTokenForFallback(
+                null, true, false, "account-a", "account-a"));
+        assertNull(OHealthHealthImportHook.storedTokenForFallback(
+                " ", true, false, "account-a", "account-a"));
+        assertNull(OHealthHealthImportHook.storedTokenForFallback(
+                "token", true, true, "account-a", "account-a"));
+    }
+
+    @Test public void storedTokenMustBelongToTheCurrentAccount() {
+        assertNull(OHealthHealthImportHook.storedTokenForFallback(
+                "token", true, false, "account-a", "account-b"));
+        assertNull(OHealthHealthImportHook.storedTokenForFallback(
+                "token", true, false, "account-a", null));
+        assertEquals("token", OHealthHealthImportHook.storedTokenForFallback(
+                "token", true, false, null, "account-b"));
+    }
+
+    @Test public void tokenPersistRequiresLoginAndStableAccount() {
+        assertEquals("logout", OHealthHealthImportHook.tokenPersistSkipReason(
+                false, true, true, true));
+        assertEquals("account-missing", OHealthHealthImportHook.tokenPersistSkipReason(
+                true, false, false, true));
+        assertEquals("account-changed", OHealthHealthImportHook.tokenPersistSkipReason(
+                true, true, false, true));
+        assertEquals("account-changed", OHealthHealthImportHook.tokenPersistSkipReason(
+                true, true, true, false));
+        assertNull(OHealthHealthImportHook.tokenPersistSkipReason(
+                true, true, true, true));
+    }
+
+    @Test public void tokenClearGuardOnlyRunsForTheSameSignedInAccount() {
+        assertTrue(OHealthHealthImportHook.shouldGuardTokenClear(
+                true, true, true, "account-a", "account-a"));
+        assertFalse(OHealthHealthImportHook.shouldGuardTokenClear(
+                false, true, true, "account-a", "account-a"));
+        assertFalse(OHealthHealthImportHook.shouldGuardTokenClear(
+                true, false, true, "account-a", "account-a"));
+        assertFalse(OHealthHealthImportHook.shouldGuardTokenClear(
+                true, true, false, "account-a", "account-a"));
+        assertFalse(OHealthHealthImportHook.shouldGuardTokenClear(
+                true, true, true, "account-a", "account-b"));
+        assertFalse(OHealthHealthImportHook.shouldGuardTokenClear(
+                true, true, true, null, "account-a"));
     }
 
     @Test public void acknowledgeRecordsUsesSingleAckBatchPerPage() throws Exception {

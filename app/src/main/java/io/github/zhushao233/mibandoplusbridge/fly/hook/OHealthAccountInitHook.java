@@ -75,7 +75,8 @@ public final class OHealthAccountInitHook {
                         }
                         return;
                     }
-                    if (initSucceeded(param.hasThrowable(), applicationContext(passed) != null)) {
+                    if (initSucceeded(param.hasThrowable(), applicationContext(passed) != null)
+                            && initVerified(loader)) {
                         ready = true;
                         replayPending = false;
                         HookRuntime.log("OHEALTH_ACCOUNT_INIT_READY");
@@ -140,7 +141,15 @@ public final class OHealthAccountInitHook {
             }
             init.setAccessible(true);
             init.invoke(null, context, config);
-            markInitialized(loader);
+            if (!initVerified(loader)) {
+                replayPending = true;
+                pendingConfig = config;
+                pendingMethod = init;
+                ready = false;
+                HookRuntime.log("OHEALTH_ACCOUNT_INIT_MARK_FAILED reason=unverified");
+                return;
+            }
+            markInitialized(loader, true);
             ready = true;
             replayPending = false;
             pendingConfig = null;
@@ -155,31 +164,83 @@ public final class OHealthAccountInitHook {
     }
 
     /**
-     * OHealth's own init wrapper sets its initialization flag after the SDK init. When the first
-     * attach-time attempt fails it leaves the "initializing" flag set forever, so later retries
-     * return early and the account API keeps answering "not init". The replay above initializes
-     * the SDK with a real Application context, so finishing those two flags is equivalent to the
-     * wrapper's success path and does not touch any account data.
+     * OHealth's own init wrapper sets these flags after a verified init. The wrapper class is an
+     * obfuscated 6.11.x detail, so never touch it on older hosts or before AcAccountManager has
+     * produced its manager and host config.
      */
-    private static void markInitialized(ClassLoader loader) {
+    private static boolean markInitialized(ClassLoader loader, boolean initVerified) {
+        boolean wrapperPresent = hasClass(loader, "bh.e");
+        if (!wrapperPresent) {
+            HookRuntime.log("OHEALTH_ACCOUNT_INIT_MARK_SKIPPED reason=wrapper-missing");
+            return false;
+        }
+        boolean modernHost = hasClass(loader,
+                "com.heytap.health.account.impl.IAccountServiceImpl");
+        if (!modernHost) {
+            HookRuntime.log("OHEALTH_ACCOUNT_INIT_MARK_SKIPPED reason=legacy-host");
+            return false;
+        }
         try {
             Class<?> wrapper = Class.forName("bh.e", false, loader);
             java.lang.reflect.Field initializing = wrapper.getDeclaredField("a");
             initializing.setAccessible(true);
             Object running = initializing.get(null);
-            if (running instanceof java.util.concurrent.atomic.AtomicBoolean flag) {
-                flag.set(false);
-            }
             java.lang.reflect.Field initialized = wrapper.getDeclaredField("b");
             initialized.setAccessible(true);
             Object done = initialized.get(null);
-            if (done instanceof java.util.concurrent.atomic.AtomicBoolean flag) {
-                flag.set(true);
+            boolean flagsPresent =
+                    running instanceof java.util.concurrent.atomic.AtomicBoolean
+                            && done instanceof java.util.concurrent.atomic.AtomicBoolean;
+            if (!markEligible(initVerified, wrapperPresent, flagsPresent)) {
+                HookRuntime.log("OHEALTH_ACCOUNT_INIT_MARK_FAILED reason="
+                        + (initVerified ? "wrapper-flags" : "unverified"));
+                return false;
+            }
+            java.util.concurrent.atomic.AtomicBoolean starting =
+                    (java.util.concurrent.atomic.AtomicBoolean) running;
+            java.util.concurrent.atomic.AtomicBoolean finished =
+                    (java.util.concurrent.atomic.AtomicBoolean) done;
+            HookRuntime.log("OHEALTH_ACCOUNT_INIT_MARK_BEGIN");
+            starting.set(false);
+            finished.set(true);
+            if (starting.get() || !finished.get()) {
+                HookRuntime.log("OHEALTH_ACCOUNT_INIT_MARK_FAILED reason=verify");
+                return false;
             }
             HookRuntime.log("OHEALTH_ACCOUNT_INIT_MARKED");
+            return true;
         } catch (Throwable failure) {
             HookRuntime.log("OHEALTH_ACCOUNT_INIT_MARK_FAILED "
                     + failure.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    static boolean markEligible(boolean initVerified, boolean wrapperPresent,
+            boolean wrapperFlagsPresent) {
+        return initVerified && wrapperPresent && wrapperFlagsPresent;
+    }
+
+    private static boolean initVerified(ClassLoader loader) {
+        try {
+            Class<?> manager = Class.forName(MANAGER, false, loader);
+            java.lang.reflect.Field accountManager =
+                    manager.getDeclaredField("accountManager");
+            accountManager.setAccessible(true);
+            java.lang.reflect.Field hostConfig = manager.getDeclaredField("hostConfig");
+            hostConfig.setAccessible(true);
+            return accountManager.get(null) != null && hostConfig.get(null) != null;
+        } catch (Throwable unavailable) {
+            return false;
+        }
+    }
+
+    private static boolean hasClass(ClassLoader loader, String name) {
+        try {
+            Class.forName(name, false, loader);
+            return true;
+        } catch (Throwable missing) {
+            return false;
         }
     }
 
