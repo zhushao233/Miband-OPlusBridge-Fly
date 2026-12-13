@@ -23,6 +23,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -35,6 +36,12 @@ public final class HostMap {
     }
 
     private static final int SCHEMA = 3;
+    private static final Set<String> WRITE_ROLES = Set.of(
+            HostAnchorResolver.HEALTH_IMPORT,
+            HostAnchorResolver.SLEEP_DELETE,
+            HostAnchorResolver.SLEEP_STAT_REPLACE,
+            HostAnchorResolver.STEP_AGGREGATE,
+            HostAnchorResolver.DND);
     private static final AtomicBoolean RUNNING = new AtomicBoolean();
     private static volatile Map<String, HostAnchorResolver.Anchor> anchors = Map.of();
     private static volatile String lastJsonPath;
@@ -94,6 +101,10 @@ public final class HostMap {
         return gate(role, true);
     }
 
+    static HostAnchorResolver.Anchor anchor(String role) {
+        return anchors.get(role);
+    }
+
     private static boolean gate(String role, boolean write) {
         HostAnchorResolver.Anchor anchor = anchors.get(role);
         boolean allowed = allowed(anchor, write);
@@ -110,6 +121,7 @@ public final class HostMap {
         if (anchor == null) return !write;
         if (anchor.state() != HostAnchorResolver.State.RESOLVED) return false;
         if (!write) return true;
+        if (!WRITE_ROLES.contains(anchor.role())) return false;
         return !"fallback".equals(anchor.confidence())
                 || HostAnchorResolver.DND.equals(anchor.role());
     }
@@ -276,6 +288,7 @@ public final class HostMap {
             external = publishToModule(context, json);
         }
         HookRuntime.log("HOST_MAP_READY source=" + source
+                + " roles=" + anchors.size()
                 + " resolved=" + resolved
                 + " missing=" + missing
                 + " ambiguous=" + ambiguous

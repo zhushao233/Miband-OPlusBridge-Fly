@@ -67,6 +67,68 @@ public final class HostAnchorResolverTest {
         assertTrue(face.evidence().contains("adapter=true"));
     }
 
+    @Test public void legacyFindRowsResolveBeforeDynamicScan() throws Exception {
+        HostAnchorResolver.Anchor legacy = HostAnchorResolver.resolve(index(TestDex.dex(
+                "Lcom/heytap/health/device/tab/itemview/wearable/MenuFindDeviceItem;")))
+                .get(HostAnchorResolver.FIND_ROW);
+        assertEquals(HostAnchorResolver.State.RESOLVED, legacy.state());
+        assertEquals("itemClick", legacy.member());
+
+        HostAnchorResolver.Anchor renamed = HostAnchorResolver.resolve(index(TestDex.dex(
+                "Lcom/heytap/health/device/tab/itemview/wearable/f0;")))
+                .get(HostAnchorResolver.FIND_ROW);
+        assertEquals(HostAnchorResolver.State.RESOLVED, renamed.state());
+        assertEquals("J", renamed.member());
+    }
+
+    @Test public void uniqueFindWearableRowWithoutClickStaysMissing() throws Exception {
+        HostAnchorResolver.Anchor row = HostAnchorResolver.resolve(index(TestDex.dex(
+                "Lcom/heytap/health/device/tab/itemview/wearable/WearableFindDeviceItem;")))
+                .get(HostAnchorResolver.FIND_ROW);
+
+        assertEquals(HostAnchorResolver.State.MISSING, row.state());
+        assertTrue(row.evidence().contains("without-click"));
+    }
+
+    @Test public void uniqueFindWearableRowWithClickResolves() {
+        String className = "com.heytap.health.device.tab.itemview.wearable.WearableFindDeviceItem";
+        HostAnchorResolver.Anchor row = HostAnchorResolver.resolve(indexWithMethod(
+                className, "itemClick")).get(HostAnchorResolver.FIND_ROW);
+
+        assertEquals(HostAnchorResolver.State.RESOLVED, row.state());
+        assertEquals(className, row.className());
+        assertEquals("itemClick", row.member());
+    }
+
+    @Test public void uniqueWearableClickRowResolvesWithoutFindName() {
+        String className = "com.heytap.health.device.tab.itemview.wearable.WearableLocateItem";
+        HostAnchorResolver.Anchor row = HostAnchorResolver.resolve(indexWithMethod(
+                className, "J")).get(HostAnchorResolver.FIND_ROW);
+
+        assertEquals(HostAnchorResolver.State.RESOLVED, row.state());
+        assertEquals(className, row.className());
+        assertEquals("J", row.member());
+        assertTrue(row.evidence().contains("unique-click-row"));
+    }
+
+    @Test public void multipleFindWearableRowsAreAmbiguous() throws Exception {
+        HostAnchorResolver.Anchor row = HostAnchorResolver.resolve(index(TestDex.dex(
+                "Lcom/heytap/health/device/tab/itemview/wearable/WearableFindDeviceItem;",
+                "Lcom/heytap/health/device/tab/itemview/wearable/WearableFindDeviceGuide;")))
+                .get(HostAnchorResolver.FIND_ROW);
+
+        assertEquals(HostAnchorResolver.State.AMBIGUOUS, row.state());
+        assertEquals(2, row.candidates());
+    }
+
+    @Test public void missingFindWearableRowStaysMissing() throws Exception {
+        HostAnchorResolver.Anchor row = HostAnchorResolver.resolve(index(TestDex.dex(
+                "Lcom/heytap/health/device/tab/itemview/wearable/MenuHeartRateItem;")))
+                .get(HostAnchorResolver.FIND_ROW);
+
+        assertEquals(HostAnchorResolver.State.MISSING, row.state());
+    }
+
     @Test public void legacySleepCardStillResolvesAndModernClassesStayMissing() throws Exception {
         HostDexIndex legacy = index(TestDex.dex(
                 "Lcom/heytap/health/main/card/SleepCard;"));
@@ -87,5 +149,14 @@ public final class HostAnchorResolverTest {
         Path file = Files.createTempFile("host-anchor", ".apk");
         TestDex.writeApk(file, List.of(dex));
         return HostDexIndex.read(List.of(file.toString()));
+    }
+
+    private static HostDexIndex indexWithMethod(String className, String methodName) {
+        HostDexIndex index = new HostDexIndex();
+        index.classNames.add(className);
+        HostDexIndex.HostClass row = new HostDexIndex.HostClass(className);
+        row.methods.add(new HostDexIndex.MethodSig(methodName, "()V"));
+        index.classes.put(className, row);
+        return index;
     }
 }

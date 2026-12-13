@@ -12,6 +12,7 @@ final class HostAnchorResolver {
     static final String DEVICE_TAB_LIST = "deviceTabList";
     static final String DEVICE_ROW = "deviceRow";
     static final String FIND_PHONE = "findPhone";
+    static final String FIND_ROW = "findRow";
     static final String MUSIC = "music";
     static final String SLEEP_DELETE = "sleepDelete";
     static final String SLEEP_STAT_REPLACE = "sleepStatReplace";
@@ -32,7 +33,7 @@ final class HostAnchorResolver {
     static final String DEVICE_IMAGE_WATCH = "deviceImageWatch";
     static final String WATCH_FACE = "watchFace";
     private static final List<String> ROLES = List.of(
-            WEATHER, DEVICE_CARD, DEVICE_TAB_LIST, DEVICE_ROW, FIND_PHONE, MUSIC,
+            WEATHER, DEVICE_CARD, DEVICE_TAB_LIST, DEVICE_ROW, FIND_PHONE, FIND_ROW, MUSIC,
             SLEEP_DELETE, SLEEP_STAT_REPLACE, STEP_AGGREGATE, HEALTH_IMPORT,
             ACCOUNT_RESTORE, HEYTAP_CONTEXT, INSERT_SPORT, SLEEP_SEGMENT,
             LOCK_CARD, SLEEP_HOME, HOME_METRIC, NOTIFICATION_ACCESS, DND,
@@ -108,6 +109,7 @@ final class HostAnchorResolver {
                 "com.heytap.health.watch.commonsync.util.FindPhoneUtil", "ne0.d",
                 "com.heytap.health.watch.commonsync.messagehandler.FindPhoneHandler",
                 "com.heytap.health.watch.commonsync.messagehandler.g"));
+        anchors.put(FIND_ROW, findRow(index));
         anchors.put(MUSIC, knownClass(MUSIC, index,
                 "com.heytap.health.watch.music.control.MusicControlManager",
                 "com.heytap.health.watch.music.control.r",
@@ -298,6 +300,70 @@ final class HostAnchorResolver {
         }
         return new Anchor(DEVICE_ROW, State.AMBIGUOUS, "signature", null, "wearable-row",
                 "wearable-classes=" + rows.size(), rows.size());
+    }
+
+    private static Anchor findRow(HostDexIndex index) {
+        String legacy = "com.heytap.health.device.tab.itemview.wearable.MenuFindDeviceItem";
+        String legacy6117 = "com.heytap.health.device.tab.itemview.wearable.f0";
+        if (index.hasClass(legacy)) {
+            return resolved(FIND_ROW, "exact", legacy, "itemClick", "legacy-find-row");
+        }
+        if (index.hasClass(legacy6117)) {
+            return resolved(FIND_ROW, "exact", legacy6117, "J", "renamed-find-row");
+        }
+
+        List<String> rows = index.wearableClasses();
+        if (rows.isEmpty()) return missing(FIND_ROW, "wearable-prefix");
+        List<String> named = rows.stream()
+                .filter(name -> simpleName(name).toLowerCase(java.util.Locale.ROOT).contains("find"))
+                .toList();
+        if (named.size() == 1) {
+            String className = named.get(0);
+            String member = clickMember(index, className);
+            if (!member.isEmpty()) {
+                return resolved(FIND_ROW, "signature", className, member,
+                        "find-row-name; wearable-classes=" + rows.size());
+            }
+            return missing(FIND_ROW, "find-row-name-without-click; class=" + className);
+        }
+        if (named.size() > 1) {
+            return new Anchor(FIND_ROW, State.AMBIGUOUS, "signature", null, null,
+                    "find-row-names=" + named.size(), named.size());
+        }
+
+        List<String> clickable = new java.util.ArrayList<>();
+        String clickMember = null;
+        for (String className : rows) {
+            String member = clickMember(index, className);
+            if (member.isEmpty()) continue;
+            clickable.add(className);
+            clickMember = member;
+        }
+        if (clickable.size() == 1) {
+            return resolved(FIND_ROW, "signature", clickable.get(0), clickMember,
+                    "unique-click-row; wearable-classes=" + rows.size());
+        }
+        if (clickable.size() > 1) {
+            return new Anchor(FIND_ROW, State.AMBIGUOUS, "signature", null, null,
+                    "click-rows=" + clickable.size(), clickable.size());
+        }
+        return missing(FIND_ROW, "find-row-name-and-click-method");
+    }
+
+    private static String clickMember(HostDexIndex index, String className) {
+        HostDexIndex.HostClass row = index.hostClass(className);
+        if (row == null) return "";
+        for (HostDexIndex.MethodSig method : row.methods) {
+            if ("itemClick".equals(method.name())) return "itemClick";
+        }
+        for (HostDexIndex.MethodSig method : row.methods) {
+            if ("J".equals(method.name())) return "J";
+        }
+        return "";
+    }
+
+    private static String simpleName(String className) {
+        return className.substring(className.lastIndexOf('.') + 1);
     }
 
     private static boolean has(HostDexIndex.HostClass host, String name, String descriptor) {

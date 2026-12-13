@@ -30,6 +30,8 @@ import io.github.zhushao233.mibandoplusbridge.fly.data.BandStateRepository;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BindingStore;
 import io.github.zhushao233.mibandoplusbridge.fly.data.HealthRecord;
 import io.github.zhushao233.mibandoplusbridge.fly.data.HealthRecordStore;
+import io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog;
+import io.github.zhushao233.mibandoplusbridge.fly.protocol.BandSystemCommand;
 import org.json.JSONObject;
 
 /** Registered-device status and account-isolated saved history, including after removal. */
@@ -47,6 +49,10 @@ public final class BandDetailsActivity extends AppCompatActivity {
     private String proposedAccountFingerprint;
     private TextView saved;
     private BridgeScreen.ActionRow next;
+    private com.hchen.himiuix.MiuixBasicView findWatchRow;
+    private boolean findingWatch;
+    private Runnable findWatchStop;
+    private int findWatchGeneration;
     private LinearLayout stepReviews;
     private int reviewGeneration;
     private boolean approvingStepAudit;
@@ -152,6 +158,8 @@ public final class BandDetailsActivity extends AppCompatActivity {
         screen.navRow(links, "同步手环时间", () -> reportBandSetting(
                 BandLiveService.requestClockFormat(this, BandDisplaySettings.use12Hour(this)),
                 "手环时间已同步"));
+        findWatchRow = screen.navRow(links, "查找手环", this::toggleFindWatch);
+        findWatchRow.setSummary("OPPO 健康入口缺失时，从这里直接触发。手环响铃 60 秒后自动停止。");
         screen.navRow(links, "打开 OPPO 健康", () -> openPackage(OHEALTH));
         screen.navRow(links, "打开 KernelSU", () -> openPackage(KERNELSU));
         accountProposalRow = screen.navRow(links, "确认健康账号", this::confirmAccountProposal);
@@ -298,8 +306,62 @@ public final class BandDetailsActivity extends AppCompatActivity {
         reviewGeneration++;
         historyGeneration++;
         sleepFragmentGeneration++;
+        findWatchGeneration++;
+        if (findWatchStop != null) main.removeCallbacks(findWatchStop);
+        if (findingWatch) {
+            SessionLog.line(this, "FIND_WATCH stop source=module reason=activity-close");
+            BandLiveService.sendSessionCommand(BandSystemCommand.findWatch(false));
+        }
         reader.shutdownNow();
         super.onDestroy();
+    }
+
+    private void toggleFindWatch() {
+        if (findingWatch) {
+            stopFindWatch("user");
+            return;
+        }
+        if (!new BandStateRepository(this).isRegistered()) {
+            Toast.makeText(this, "添加手环后再试。", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        findingWatch = true;
+        int generation = ++findWatchGeneration;
+        findWatchRow.setSummary("手环正在响铃，点此停止。");
+        SessionLog.line(this, "FIND_WATCH start source=module");
+        scheduleFindWatchStop();
+        try {
+            BandLiveService.start(this);
+        } catch (RuntimeException unavailable) {
+            stopFindWatch("start-pending");
+            return;
+        }
+        BandLiveService.sendSessionCommand(BandSystemCommand.findWatch(true))
+                .whenComplete((ignored, error) -> main.post(() -> {
+                    if (generation != findWatchGeneration || isFinishing() || isDestroyed()) return;
+                    if (error != null) {
+                        stopFindWatch("send-pending");
+                        Toast.makeText(this, "等待手环连接后再试。", Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(this, "手环响铃已发送。", Toast.LENGTH_SHORT).show();
+                    }
+                }));
+    }
+
+    private void stopFindWatch(String reason) {
+        findWatchGeneration++;
+        findingWatch = false;
+        if (findWatchStop != null) main.removeCallbacks(findWatchStop);
+        findWatchStop = null;
+        findWatchRow.setSummary("OPPO 健康入口缺失时，从这里直接触发。手环响铃 60 秒后自动停止。");
+        SessionLog.line(this, "FIND_WATCH stop source=module reason=" + reason);
+        BandLiveService.sendSessionCommand(BandSystemCommand.findWatch(false));
+    }
+
+    private void scheduleFindWatchStop() {
+        if (findWatchStop != null) main.removeCallbacks(findWatchStop);
+        findWatchStop = () -> stopFindWatch("timeout");
+        main.postDelayed(findWatchStop, 60_000L);
     }
 
     private void refresh() {

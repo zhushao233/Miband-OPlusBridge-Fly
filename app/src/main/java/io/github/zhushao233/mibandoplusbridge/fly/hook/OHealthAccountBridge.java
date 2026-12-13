@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package io.github.zhushao233.mibandoplusbridge.fly.hook;
 
+import android.content.Context;
 import java.lang.reflect.Method;
 
 /**
@@ -12,11 +13,12 @@ final class OHealthAccountBridge {
     private static final String INTERNAL = "com.heytap.health.account.impl.InternalImpl";
     private static final String ACCOUNT = "com.heytap.health.account.impl.manager.o";
     private static final String PREFS = "com.heytap.health.base.sp.k0";
+    private static final String AC_UTILS = "com.badlogic.gdx.scenes.scene2d.ui.o";
 
     private final Method walletInternal;
     private final Method getAccount;
     private final Method ssoid;
-    private final Method systemLogin;
+    private final Method acState;
     private final Method prefsDefault;
     private final Method prefsString;
     private final Method prefsBoolean;
@@ -24,12 +26,12 @@ final class OHealthAccountBridge {
     private volatile String lastReason = "no-read";
 
     private OHealthAccountBridge(Method walletInternal, Method getAccount, Method ssoid,
-            Method systemLogin, Method prefsDefault, Method prefsString, Method prefsBoolean,
+            Method acState, Method prefsDefault, Method prefsString, Method prefsBoolean,
             String unavailable) {
         this.walletInternal = walletInternal;
         this.getAccount = getAccount;
         this.ssoid = ssoid;
-        this.systemLogin = systemLogin;
+        this.acState = acState;
         this.prefsDefault = prefsDefault;
         this.prefsString = prefsString;
         this.prefsBoolean = prefsBoolean;
@@ -40,7 +42,7 @@ final class OHealthAccountBridge {
         Method wallet = null;
         Method account = null;
         Method ssoid = null;
-        Method login = null;
+        Method acState = null;
         Method prefs = null;
         Method prefsString = null;
         Method prefsBoolean = null;
@@ -52,7 +54,6 @@ final class OHealthAccountBridge {
             account = internalClass.getMethod("getAccount");
             Class<?> accountClass = Class.forName(ACCOUNT, false, loader);
             ssoid = accountClass.getMethod("getSsoid");
-            login = accountClass.getMethod("B");
             Class<?> prefsClass = Class.forName(PREFS, false, loader);
             prefs = prefsClass.getMethod("j");
             prefsString = prefsClass.getMethod("q", String.class);
@@ -60,7 +61,10 @@ final class OHealthAccountBridge {
         } catch (ReflectiveOperationException | LinkageError missing) {
             unavailable = missing.getClass().getSimpleName() + ":" + missing.getMessage();
         }
-        return new OHealthAccountBridge(wallet, account, ssoid, login, prefs, prefsString,
+        try {
+            acState = Class.forName(AC_UTILS, false, loader).getMethod("w", Context.class);
+        } catch (ReflectiveOperationException | LinkageError ignored) { }
+        return new OHealthAccountBridge(wallet, account, ssoid, acState, prefs, prefsString,
                 prefsBoolean, unavailable);
     }
 
@@ -80,6 +84,28 @@ final class OHealthAccountBridge {
             return null;
         }
         try {
+            Object account = accountManager();
+            if (account == null) return null;
+            Object value = ssoid.invoke(account);
+            if (value instanceof String text && !text.isBlank()) {
+                lastReason = "account-object";
+                return text;
+            }
+            lastReason = "empty-account";
+            return null;
+        } catch (Throwable failure) {
+            lastReason = "account-read-" + failure.getClass().getSimpleName();
+            return null;
+        }
+    }
+
+    /** The live OHealth account manager object, used only to replay its own token fetch. */
+    Object accountManager() {
+        if (!modern()) {
+            lastReason = "class-missing";
+            return null;
+        }
+        try {
             Object internal = walletInternal.invoke(null);
             if (internal == null) {
                 lastReason = "no-internal";
@@ -90,13 +116,7 @@ final class OHealthAccountBridge {
                 lastReason = "no-account";
                 return null;
             }
-            Object value = ssoid.invoke(account);
-            if (value instanceof String text && !text.isBlank()) {
-                lastReason = "account-object";
-                return text;
-            }
-            lastReason = "empty-account";
-            return null;
+            return account;
         } catch (Throwable failure) {
             lastReason = "account-read-" + failure.getClass().getSimpleName();
             return null;
@@ -123,6 +143,16 @@ final class OHealthAccountBridge {
         }
     }
 
+    boolean touristMode() {
+        if (prefsDefault == null || prefsBoolean == null) return false;
+        try {
+            Object value = prefsBoolean.invoke(prefsDefault.invoke(null), "tourist_mode", false);
+            return Boolean.TRUE.equals(value);
+        } catch (Throwable failure) {
+            return false;
+        }
+    }
+
     String readStoredToken() {
         if (prefsDefault == null || prefsString == null) return null;
         try {
@@ -133,17 +163,23 @@ final class OHealthAccountBridge {
         }
     }
 
-    boolean systemLogin() {
-        if (!modern() || systemLogin == null) return false;
+    /**
+     * AcOpenInnerAccountClient.innerIsLogin() calls AcLocalCacheInstance.a(Context) when the
+     * cached state is "logout", and that path deletes the auth and hash files. Read the same
+     * cached state directly instead; this method has no side effects.
+     */
+    int readAcState(Context context) {
+        if (!modern() || acState == null || context == null) return -1;
         try {
-            Object internal = walletInternal.invoke(null);
-            if (internal == null) return false;
-            Object account = accountGetter(internal).invoke(internal);
-            if (account == null) return false;
-            return Boolean.TRUE.equals(systemLogin.invoke(account));
+            Object value = acState.invoke(null, context);
+            return value instanceof Integer state ? state : -1;
         } catch (Throwable failure) {
-            return false;
+            return -1;
         }
+    }
+
+    static boolean acLogin(int state) {
+        return state == 1;
     }
 
     String lastReason() {

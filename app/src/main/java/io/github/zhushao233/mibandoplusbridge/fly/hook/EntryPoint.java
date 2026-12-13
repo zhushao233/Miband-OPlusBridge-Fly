@@ -9,6 +9,7 @@ import android.content.IntentFilter;
 import androidx.annotation.NonNull;
 import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
+import io.github.zhushao233.mibandoplusbridge.fly.BuildConfig;
 import io.github.zhushao233.mibandoplusbridge.fly.HostIdentity;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BetaPolicy;
 import io.github.zhushao233.mibandoplusbridge.fly.hook.xposed.HookRuntime;
@@ -181,7 +182,12 @@ public final class EntryPoint extends XposedModule {
         }
         if (HEALTH_PACKAGE.equals(load.packageName)) {
             probe("OHEALTH_PACKAGE_LOADED process=" + process);
-            OHealthLoginDebug.install(load.loader);
+            if (BuildConfig.DEBUG) {
+                OHealthLoginDebug.install(load.loader);
+            }
+            // Account providers start before Application.onCreate. Install this while the package
+            // is loading so the SDK receives an attached Context on the very first init attempt.
+            OHealthAccountInitHook.install(load.loader);
             if (load.context != null) {
                 installHealth(load, load.context, load.loader);
                 return;
@@ -310,6 +316,9 @@ public final class EntryPoint extends XposedModule {
         boolean sportDaemon = isSportDaemonProcess(process);
         probe("OHEALTH_HOOKS_BEGIN process=" + process);
         HostMap.prime(context);
+        if (!main) {
+            OHealthHealthImportHook.installTokenFallbackOnly(context, loader);
+        }
         int ok = 0;
         int fail = 0;
         if (main && HostMap.allow(HostAnchorResolver.WEATHER)) {
@@ -332,7 +341,7 @@ public final class EntryPoint extends XposedModule {
                 fail++;
             }
         }
-        if (main && HostMap.allow(HostAnchorResolver.FIND_PHONE)) {
+        if (main) {
             try {
                 OHealthFindPhoneHook.install(context, loader);
                 probe("OHEALTH_FIND_PHONE_HOOK_INSTALLED");
@@ -369,6 +378,15 @@ public final class EntryPoint extends XposedModule {
                         }
                         HealthHookInstaller.Result retry = installWriteHooks(context, loader,
                                 process, true, false, false, true);
+                        if (!OHealthFindPhoneHook.rowInstalled()) {
+                            try {
+                                OHealthFindPhoneHook.retryRow(loader);
+                                probe("OHEALTH_FIND_PHONE_HOOK_INSTALLED trigger=host-map");
+                            } catch (Throwable unavailable) {
+                                probeTrace(context, "OHEALTH_FIND_PHONE_HOOK_UNAVAILABLE "
+                                        + unavailable.getClass().getSimpleName());
+                            }
+                        }
                         probe("OHEALTH_HOOKS_WRITE_RETRY process=" + process
                                 + " installed=" + retry.installed()
                                 + " failed=" + retry.failed()

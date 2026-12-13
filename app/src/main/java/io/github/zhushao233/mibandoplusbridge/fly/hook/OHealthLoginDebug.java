@@ -3,7 +3,6 @@ package io.github.zhushao233.mibandoplusbridge.fly.hook;
 
 import android.app.Activity;
 import android.content.Intent;
-import android.os.Process;
 import io.github.zhushao233.mibandoplusbridge.fly.hook.xposed.HookRuntime;
 import io.github.zhushao233.mibandoplusbridge.fly.hook.xposed.XC_MethodHook;
 import io.github.zhushao233.mibandoplusbridge.fly.hook.xposed.XposedBridge;
@@ -44,16 +43,6 @@ public final class OHealthLoginDebug {
                         + (failure == null ? "" : " failed=" + failure.getClass().getSimpleName()));
             }
         });
-        XposedBridge.hookAllMethods(Process.class, "killProcess", new XC_MethodHook() {
-            @Override protected void beforeHookedMethod(MethodHookParam param) {
-                log("OHEALTH_PROCESS_EXIT kind=kill" + caller());
-            }
-        });
-        XposedBridge.hookAllMethods(System.class, "exit", new XC_MethodHook() {
-            @Override protected void beforeHookedMethod(MethodHookParam param) {
-                log("OHEALTH_PROCESS_EXIT kind=exit" + caller());
-            }
-        });
         log("OHEALTH_LOGIN_DEBUG_INSTALLED loader=" + (loader == null ? "none" : "app"));
     }
 
@@ -83,19 +72,6 @@ public final class OHealthLoginDebug {
     private static void log(String line) {
         HookRuntime.log(line);
         XposedBridge.log("OplusBandBridge " + line);
-    }
-
-    private static String caller() {
-        StackTraceElement[] frames = new Throwable().getStackTrace();
-        for (StackTraceElement frame : frames) {
-            String type = frame.getClassName();
-            if (type.startsWith("io.github.zhushao233.")) continue;
-            if (type.startsWith("com.heytap.") || type.startsWith("com.oplus.")
-                    || type.startsWith("com.platform.")) {
-                return " from=" + frame.getClassName() + "." + frame.getMethodName();
-            }
-        }
-        return " from=unknown";
     }
 
     private static String simple(String name) {

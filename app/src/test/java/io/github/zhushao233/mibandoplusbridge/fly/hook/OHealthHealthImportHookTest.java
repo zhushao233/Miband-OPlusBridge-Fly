@@ -16,6 +16,39 @@ public final class OHealthHealthImportHookTest {
                 72, null, revision, "+08:00", "continuous", false);
     }
 
+    @Test public void restoreEligibilityRequiresAgreementAndSignedAccount() {
+        assertFalse(OHealthHealthImportHook.restoreEligible(
+                false, true, true, true, true));
+        assertFalse(OHealthHealthImportHook.restoreEligible(
+                true, false, false, true, true));
+        assertFalse(OHealthHealthImportHook.restoreEligible(
+                true, true, true, false, false));
+        assertTrue(OHealthHealthImportHook.restoreEligible(
+                true, true, false, true, false));
+        assertTrue(OHealthHealthImportHook.restoreEligible(
+                true, false, true, false, true));
+    }
+
+    @Test public void touristWriteIgnoredOnlyForTrueAndSignedAccount() {
+        assertTrue(OHealthHealthImportHook.shouldIgnoreTouristWrite(true, true));
+        assertFalse(OHealthHealthImportHook.shouldIgnoreTouristWrite(true, false));
+        assertFalse(OHealthHealthImportHook.shouldIgnoreTouristWrite(false, true));
+        assertFalse(OHealthHealthImportHook.shouldIgnoreTouristWrite(false, false));
+    }
+
+    @Test public void acLoginOnlyAcceptsTheLoginStateValue() {
+        assertTrue(OHealthAccountBridge.acLogin(1));
+        assertFalse(OHealthAccountBridge.acLogin(0));
+        assertFalse(OHealthAccountBridge.acLogin(2));
+    }
+
+    @Test public void storedTokenIsNotReplayedAfterExplicitLogout() {
+        assertEquals("token", OHealthHealthImportHook.storedTokenForFallback("token", true));
+        assertNull(OHealthHealthImportHook.storedTokenForFallback("token", false));
+        assertNull(OHealthHealthImportHook.storedTokenForFallback(null, true));
+        assertNull(OHealthHealthImportHook.storedTokenForFallback(" ", true));
+    }
+
     @Test public void acknowledgeRecordsUsesSingleAckBatchPerPage() throws Exception {
         List<HealthRecord> records = List.of(heart("r1", 1), heart("r2", 2), heart("r3", 3));
         AtomicInteger accountChecks = new AtomicInteger();

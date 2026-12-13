@@ -46,8 +46,10 @@ public final class OHealthHealthImportHook {
     private static final long FAILURE_COOLDOWN_MS = 60_000;
     private static OHealthHealthImportHook installed;
     private final Context context;
+    private final ClassLoader loader;
     private final HostContract host;
     private final OHealthAccountBridge accountBridge;
+    private final OHealthLegacyToken legacyToken;
     private final OHealthSleepWriter sleep;
     private final OHealthStepWriter steps;
     private final OHealthSportWriter sports;
@@ -58,7 +60,10 @@ public final class OHealthHealthImportHook {
     private final AtomicLong accountEpoch = new AtomicLong();
     private final AtomicBoolean tokenRefreshTried = new AtomicBoolean();
     private final AtomicBoolean tokenFallbackLogged = new AtomicBoolean();
+    private final AtomicBoolean legacyTokenLogged = new AtomicBoolean();
     private final AtomicBoolean modernRestored = new AtomicBoolean();
+    private final AtomicBoolean loginTokenScheduled = new AtomicBoolean();
+    private final AtomicBoolean tokenClearGuarded = new AtomicBoolean();
     private long retryAfter;
     private boolean stressZerosCleared;
     private String lastFailure;
@@ -68,13 +73,29 @@ public final class OHealthHealthImportHook {
             OHealthStepWriter steps, OHealthSportWriter sports) {
         Context application = context.getApplicationContext();
         this.context = application == null ? context : application;
+        this.loader = host.loader;
         this.host = host;
-        this.accountBridge = OHealthAccountBridge.resolve(host.loader);
+        this.accountBridge = OHealthAccountBridge.resolve(loader);
+        this.legacyToken = OHealthLegacyToken.resolve(loader);
         this.sleep = sleep;
         this.steps = steps;
         this.sports = sports;
         HandlerThread thread = HookRuntime.thread("OplusBandHealthImport");
         worker = new Handler(thread.getLooper());
+    }
+
+    /** Non-main Health processes only need the read-only token fallback, not the import pipeline. */
+    private OHealthHealthImportHook(Context context, ClassLoader loader) {
+        Context application = context.getApplicationContext();
+        this.context = application == null ? context : application;
+        this.loader = loader;
+        this.host = null;
+        this.accountBridge = OHealthAccountBridge.resolve(loader);
+        this.legacyToken = OHealthLegacyToken.resolve(loader);
+        this.sleep = null;
+        this.steps = null;
+        this.sports = null;
+        this.worker = null;
     }
 
     public static synchronized void install(Context context, ClassLoader loader) throws Exception {
@@ -119,19 +140,58 @@ public final class OHealthHealthImportHook {
             hook.installTokenFallback();
         } else if (hook.accountBridge.modern()) {
             HookRuntime.log("OHEALTH_ACCOUNT_PIPELINE_MODERN");
+            hook.keepStoredAccount();
             hook.installModernTokenFallback();
+            hook.scheduleModernAccountRecovery();
         } else {
             HookRuntime.log("OHEALTH_ACCOUNT_PIPELINE_SKIPPED reason="
                     + hook.accountBridge.unavailableReason());
         }
+        hook.installTokenDelegateFallback();
+        hook.installTokenClearGuard();
+        hook.installLoginTokenPersist();
         installed = hook;
         hook.request();
+    }
+
+    /** Install only the read-only token fallback in a non-main Health process. */
+    static void installTokenFallbackOnly(Context context, ClassLoader loader) {
+        if (!HOST.equals(context.getPackageName())) return;
+        OHealthHealthImportHook hook = new OHealthHealthImportHook(context, loader);
+        if (hook.hostHas("com.heytap.health.base.account.TokenHelper")) {
+            hook.installTokenFallback();
+        }
+        if (hook.hostHas("com.heytap.health.account.impl.IAccountServiceImpl")) {
+            hook.installModernTokenFallback();
+        }
+        hook.installTokenDelegateFallback();
+        hook.installTokenClearGuard();
+    }
+
+    /**
+     * The main process can start as an RPC service before the UI. In that case the
+     * Application.onCreate hook is installed too late and never sees the callback.
+     * Replay the captured SDK init and probe the account independently of that hook.
+     */
+    private void scheduleModernAccountRecovery() {
+        Handler main = HookRuntime.main();
+        for (long delay : new long[] {1_000L, 3_000L, 8_000L}) {
+            main.postDelayed(() -> {
+                boolean restored = modernRestored.get();
+                HookRuntime.log("OHEALTH_ACCOUNT_RECOVERY_TICK delay=" + delay
+                        + " restored=" + restored
+                        + " initReady=" + OHealthAccountInitHook.ready());
+                OHealthAccountInitHook.replay(context);
+                restoreSystemAccount();
+            }, delay);
+        }
+        HookRuntime.log("OHEALTH_ACCOUNT_RECOVERY_SCHEDULED");
     }
 
     /** A host class that a 6.9.x-only path names. 6.11.7 renamed most of them. */
     private boolean hostHas(String className) {
         try {
-            Class.forName(className, false, host.loader);
+            Class.forName(className, false, loader);
             return true;
         } catch (Throwable missing) {
             return false;
@@ -184,9 +244,14 @@ public final class OHealthHealthImportHook {
         });
         XposedHelpers.findAndHookMethod(Application.class, "onCreate", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
+                Application application = param.thisObject instanceof Application app ? app : null;
+                OHealthAccountInitHook.replay(application);
                 restoreSystemAccount();
                 Handler main = HookRuntime.main();
-                main.postDelayed(OHealthHealthImportHook.this::restoreSystemAccount, 2_000);
+                main.postDelayed(() -> {
+                    OHealthAccountInitHook.replay(application);
+                    restoreSystemAccount();
+                }, 2_000);
                 main.postDelayed(OHealthHealthImportHook.this::restoreSystemAccount, 8_000);
                 main.postDelayed(OHealthHealthImportHook.this::restoreSystemAccount, 20_000);
                 main.postDelayed(OHealthHealthImportHook.this::restoreSystemAccount, 45_000);
@@ -271,6 +336,15 @@ public final class OHealthHealthImportHook {
         HookRuntime.log("OHEALTH_ACCOUNT_WATCH_INSTALLED");
     }
 
+    static boolean restoreEligible(boolean agreed, boolean system, boolean storedLogin,
+            boolean guest, boolean placeholder) {
+        return agreed && (system || storedLogin) && (guest || placeholder);
+    }
+
+    static boolean shouldIgnoreTouristWrite(boolean writingTourist, boolean storedSigned) {
+        return writingTourist && storedSigned;
+    }
+
     /**
      * The setup activity treats a missing login task as cancellation and writes tourist mode
      * on later launches too, even when the system account is still signed in. Put that account
@@ -314,7 +388,7 @@ public final class OHealthHealthImportHook {
                 HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_REFRESH");
                 OHealthDeviceHook.traceLine(context, "OHEALTH_ACCOUNT_TOKEN_REFRESH");
             }
-            if (!agreed || !(system || storedLogin) || (!guest && !placeholder)) return;
+            if (!restoreEligible(agreed, system, storedLogin, guest, placeholder)) return;
             tourist.getMethod("setIsInTouristMode", boolean.class).invoke(null, false);
             if (manager != null) {
                 manager.getClass().getMethod("cacheAccountInfo", boolean.class).invoke(manager, true);
@@ -333,15 +407,24 @@ public final class OHealthHealthImportHook {
      * then bind the account without reLogin, cacheAccountInfo or a preference write.
      */
     private void restoreModernAccount() {
+        if (!OHealthAccountInitHook.ready()) {
+            OHealthAccountInitHook.replay(context);
+        }
+        if (!OHealthAccountInitHook.ready()) {
+            HookRuntime.log("OHEALTH_ACCOUNT_RESTORE_DEFERRED init=pending");
+            return;
+        }
         try {
             String ssoid = accountBridge.readSsoid();
             String stored = accountBridge.readStoredSsoid();
-            boolean system = accountBridge.systemLogin();
+            int acState = accountBridge.readAcState(context);
+            boolean acLogin = OHealthAccountBridge.acLogin(acState);
             boolean login = accountBridge.storedLogin();
             boolean usableSsoid = usableAccount(ssoid);
             boolean usableStored = usableAccount(stored);
             String check = "OHEALTH_ACCOUNT_RESTORE_CHECK modern=true"
-                    + " system=" + system
+                    + " acLogin=" + acLogin
+                    + " acState=" + acState
                     + " storedLogin=" + login
                     + " account=" + (usableSsoid ? "present" : "absent")
                     + " stored=" + (usableStored ? "present" : "absent")
@@ -367,31 +450,53 @@ public final class OHealthHealthImportHook {
                     failure);
         }
     }
+
     /**
      * LoginCheckStage writes tourist mode when the SDK is not initialized yet.
      * Ignore that write when the stored account is still real. The setter stays outside this hook,
      * because calling it from here re-enters the same method.
      */
     private void keepStoredAccount() {
+        XC_MethodHook keep = new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                if (param.args.length == 0) return;
+                boolean writingTourist = Boolean.TRUE.equals(param.args[0]);
+                if (!shouldIgnoreTouristWrite(writingTourist,
+                        writingTourist && accountStillSigned())) return;
+                param.setResult(null);
+                HookRuntime.log("OHEALTH_ACCOUNT_TOURIST_IGNORED");
+                OHealthDeviceHook.traceLine(context, "OHEALTH_ACCOUNT_TOURIST_IGNORED");
+            }
+        };
+        hookTouristSetter("com.heytap.health.base.tourist.TouristHelper", keep);
+        hookTouristSetter("com.heytap.health.base.tourist.TouristStatus", keep);
+        // 6.11.x keeps the same behavior behind renamed classes: sk.k.p(Z) is the OOBE facade
+        // and sk.q.m(Z) writes tourist_mode, then clears user_ssoid.
+        hookBooleanSetter("sk.k", "p", keep, "TouristFacade");
+        hookBooleanSetter("sk.q", "m", keep, "TouristStatus");
+    }
+
+    private void hookTouristSetter(String className, XC_MethodHook keep) {
         try {
-            Class<?> helper = Class.forName(
-                    "com.heytap.health.base.tourist.TouristHelper", false, host.loader);
-            Class<?> status = Class.forName(
-                    "com.heytap.health.base.tourist.TouristStatus", false, host.loader);
-            XC_MethodHook keep = new XC_MethodHook() {
-                @Override protected void beforeHookedMethod(MethodHookParam param) {
-                    if (param.args.length == 0 || !Boolean.TRUE.equals(param.args[0])) return;
-                    if (!accountStillSigned()) return;
-                    param.setResult(null);
-                    HookRuntime.log("OHEALTH_ACCOUNT_TOURIST_IGNORED");
-                    OHealthDeviceHook.traceLine(context, "OHEALTH_ACCOUNT_TOURIST_IGNORED");
-                }
-            };
-            XposedBridge.hookAllMethods(helper, "setIsInTouristMode", keep);
-            XposedBridge.hookAllMethods(status, "setIsInTouristMode", keep);
-        } catch (Throwable failure) {
-            HookRuntime.log("OHEALTH_ACCOUNT_GUARD_FAILED "
-                    + failure.getClass().getSimpleName());
+            Class<?> type = Class.forName(className, false, host.loader);
+            XposedBridge.hookAllMethods(type, "setIsInTouristMode", keep);
+            HookRuntime.log("OHEALTH_ACCOUNT_GUARDED target="
+                    + className.substring(className.lastIndexOf('.') + 1));
+        } catch (Throwable missing) {
+            HookRuntime.log("OHEALTH_ACCOUNT_GUARD_SKIPPED target="
+                    + className.substring(className.lastIndexOf('.') + 1));
+        }
+    }
+
+    private void hookBooleanSetter(String className, String methodName, XC_MethodHook keep,
+            String label) {
+        try {
+            Class<?> type = Class.forName(className, false, host.loader);
+            type.getDeclaredMethod(methodName, boolean.class);
+            XposedBridge.hookAllMethods(type, methodName, keep);
+            HookRuntime.log("OHEALTH_ACCOUNT_GUARDED target=" + label);
+        } catch (Throwable missing) {
+            HookRuntime.log("OHEALTH_ACCOUNT_GUARD_SKIPPED target=" + label);
         }
     }
 
@@ -539,29 +644,10 @@ public final class OHealthHealthImportHook {
      */
     private void installTokenFallback() {
         try {
-            Class<?> helper = Class.forName("com.heytap.health.base.account.TokenHelper", false, host.loader);
-            Class<?> prefsType = Class.forName("com.heytap.health.base.sp.SPUtils", false, host.loader);
+            Class<?> helper = Class.forName("com.heytap.health.base.account.TokenHelper", false, loader);
             io.github.zhushao233.mibandoplusbridge.fly.hook.xposed.XposedBridge.hookAllMethods(helper, "getToken", new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
-                    Object current = param.getResult();
-                    if (current != null && !String.valueOf(current).isBlank()) return;
-                    try {
-                        Object prefs = prefsType.getMethod("getInstance").invoke(null);
-                        Object stored = prefs.getClass().getMethod("getString", String.class)
-                                .invoke(prefs, "account_token");
-                        if (stored == null || String.valueOf(stored).isBlank()) {
-                            if (tokenFallbackLogged.compareAndSet(false, true)) {
-                                HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_ABSENT");
-                                OHealthDeviceHook.traceLine(context, "OHEALTH_ACCOUNT_TOKEN_ABSENT");
-                            }
-                            return;
-                        }
-                        param.setResult(String.valueOf(stored));
-                        if (tokenFallbackLogged.compareAndSet(false, true)) {
-                            HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_STORED");
-                            OHealthDeviceHook.traceLine(context, "OHEALTH_ACCOUNT_TOKEN_STORED");
-                        }
-                    } catch (Throwable ignored) { }
+                    applyTokenFallback(param);
                 }
             });
         } catch (Throwable failure) {
@@ -574,24 +660,10 @@ public final class OHealthHealthImportHook {
     private void installModernTokenFallback() {
         try {
             Class<?> service = Class.forName(
-                    "com.heytap.health.account.impl.IAccountServiceImpl", false, host.loader);
+                    "com.heytap.health.account.impl.IAccountServiceImpl", false, loader);
             XposedBridge.hookAllMethods(service, "getToken", new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
-                    Object current = param.getResult();
-                    if (current != null && !String.valueOf(current).isBlank()) return;
-                    String stored = accountBridge.readStoredToken();
-                    if (stored == null) {
-                        if (tokenFallbackLogged.compareAndSet(false, true)) {
-                            HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_ABSENT");
-                            OHealthDeviceHook.traceLine(context, "OHEALTH_ACCOUNT_TOKEN_ABSENT");
-                        }
-                        return;
-                    }
-                    param.setResult(stored);
-                    if (tokenFallbackLogged.compareAndSet(false, true)) {
-                        HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_STORED");
-                        OHealthDeviceHook.traceLine(context, "OHEALTH_ACCOUNT_TOKEN_STORED");
-                    }
+                    applyTokenFallback(param);
                 }
             });
             HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_HOOK_MODERN");
@@ -599,6 +671,252 @@ public final class OHealthHealthImportHook {
             HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_HOOK_UNAVAILABLE class-missing "
                     + failure.getClass().getSimpleName());
         }
+    }
+
+    /**
+     * 6.11.x TokenDelegate is obfuscated to q. Its a() method is the token getter used by
+     * HeadInterceptor in every process, including transport and SportDaemonService.
+     */
+    private void installTokenDelegateFallback() {
+        String[] candidates = {
+                "com.heytap.health.account.impl.manager.q",
+                "com.heytap.health.account.impl.manager.TokenDelegate"
+        };
+        for (String name : candidates) {
+            try {
+                Class<?> type = Class.forName(name, false, loader);
+                Method getter = type.getDeclaredMethod("a");
+                if (getter.getReturnType() != String.class) continue;
+                XposedBridge.hookMethod(getter, new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam param) {
+                        applyTokenFallback(param);
+                    }
+                });
+                HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_HOOK_DELEGATE");
+                return;
+            } catch (Throwable missing) { }
+        }
+    }
+
+    /**
+     * OHealth only writes the cross-process token cache after its own token fetch succeeds.
+     * After a system-settings logout and a fresh login that write can be missed, so replay the
+     * same fetch once the login stage reports success. The token is still produced by OHealth;
+     * it is never synthesised here.
+     */
+    private void installLoginTokenPersist() {
+        String[] stages = {
+                "com.heytap.health.oobe.stage.LoginCheckStage",
+                "com.heytap.health.oobe.stage.TouristCheckStage"
+        };
+        for (String name : stages) {
+            try {
+                Class<?> stage = Class.forName(name, false, loader);
+                XposedBridge.hookAllMethods(stage, "onLoginSuccess", new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam param) {
+                        scheduleTokenPersist();
+                    }
+                });
+                HookRuntime.log("OHEALTH_ACCOUNT_LOGIN_HOOKED target="
+                        + name.substring(name.lastIndexOf('.') + 1));
+            } catch (Throwable missing) {
+                HookRuntime.log("OHEALTH_ACCOUNT_LOGIN_HOOK_SKIPPED target="
+                        + name.substring(name.lastIndexOf('.') + 1));
+            }
+        }
+    }
+
+    private void scheduleTokenPersist() {
+        if (worker == null || !loginTokenScheduled.compareAndSet(false, true)) return;
+        HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_PERSIST_SCHEDULED");
+        for (long delay : new long[] {800L, 2_500L, 6_000L, 12_000L}) {
+            worker.postDelayed(() -> persistToken(delay), delay);
+        }
+    }
+
+    /**
+     * Calls OHealth's own TokenDelegate.b(), the method that asks the account SDK for a token and
+     * writes account_token/account_device_id into health_share_preference. Callers only see the
+     * boolean "present" result; the token value never enters a log line.
+     */
+    private void persistToken(long delay) {
+        if (storedAccountToken() != null) {
+            if (tokenFallbackLogged.compareAndSet(false, true)) {
+                HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_PERSISTED delay=" + delay);
+            }
+            return;
+        }
+        Object manager = accountBridge.accountManager();
+        if (manager == null) {
+            HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_PERSIST_SKIPPED delay=" + delay
+                    + " reason=no-manager");
+            return;
+        }
+        try {
+            java.lang.reflect.Field lazyField = manager.getClass().getDeclaredField("g");
+            lazyField.setAccessible(true);
+            Object lazy = lazyField.get(manager);
+            Object delegate = lazy.getClass().getMethod("getValue").invoke(lazy);
+            delegate.getClass().getMethod("b").invoke(delegate);
+            boolean present = storedAccountToken() != null;
+            HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_PERSIST_FETCH delay=" + delay
+                    + " present=" + present);
+        } catch (Throwable failure) {
+            Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+            HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_PERSIST_FAILED delay=" + delay
+                    + " " + cause.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * A cold start can make the account SDK report "not login" even though the stored account is
+     * still the same user. Its failed token fetch then writes an empty account_token and wipes the
+     * only value the other processes can use. Keep a non-empty token while the stored account is
+     * still signed; an explicit logout clears login_status first, which lets the write through.
+     */
+    private void installTokenClearGuard() {
+        try {
+            Class<?> prefsType = Class.forName("com.heytap.health.base.sp.k0", false, loader);
+            XposedBridge.hookAllMethods(prefsType, "w", new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.args.length != 2
+                            || !"account_token".equals(String.valueOf(param.args[0]))) {
+                        return;
+                    }
+                    Object value = param.args[1];
+                    if (value != null && !String.valueOf(value).isBlank()) return;
+                    if (storedAccountToken() == null || !storedLoginFlag()
+                            || !accountStillSigned()) {
+                        return;
+                    }
+                    param.setResult(null);
+                    if (tokenClearGuarded.compareAndSet(false, true)) {
+                        HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_CLEAR_GUARDED");
+                    }
+                }
+            });
+            HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_CLEAR_GUARD");
+        } catch (Throwable missing) {
+            HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_CLEAR_GUARD_SKIPPED "
+                    + missing.getClass().getSimpleName());
+        }
+    }
+
+    private void applyTokenFallback(XC_MethodHook.MethodHookParam param) {
+        Object current = param.getResult();
+        String original = current == null ? null : String.valueOf(current);
+        if (original != null && !original.isBlank()) return;
+        String stored = storedTokenForFallback(storedAccountToken(), storedLoginFlag());
+        String legacy = stored == null ? legacyTokenIfEligible() : null;
+        String chosen = OHealthLegacyToken.choose(original, stored, legacy, true);
+        if (chosen != null && !chosen.isBlank() && !chosen.equals(original)) {
+            param.setResult(chosen);
+            if (stored != null && tokenFallbackLogged.compareAndSet(false, true)) {
+                HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_STORED");
+                OHealthDeviceHook.traceLine(context, "OHEALTH_ACCOUNT_TOKEN_STORED");
+            }
+            return;
+        }
+        if (tokenFallbackLogged.compareAndSet(false, true)) {
+            HookRuntime.log("OHEALTH_ACCOUNT_TOKEN_ABSENT");
+            OHealthDeviceHook.traceLine(context, "OHEALTH_ACCOUNT_TOKEN_ABSENT");
+        }
+    }
+
+    /**
+     * An explicit logout clears login_status; its old token must not be replayed even if the
+     * clear guard kept the preference around while the logout write was in flight.
+     */
+    static String storedTokenForFallback(String stored, boolean storedLogin) {
+        if (stored == null || stored.isBlank() || !storedLogin) return null;
+        return stored;
+    }
+
+    private String storedAccountToken() {
+        String token = accountBridge.readStoredToken();
+        if (token != null) return token;
+        try {
+            Class<?> prefsType = Class.forName("com.heytap.health.base.sp.k0", false, loader);
+            Object prefs = prefsType.getMethod("l", String.class)
+                    .invoke(null, "health_share_preference");
+            Object stored = prefs.getClass().getMethod("r", String.class, String.class)
+                    .invoke(prefs, "account_token", "");
+            if (stored instanceof String text && !text.isBlank()) return text;
+        } catch (Throwable ignored) { }
+        try {
+            Class<?> prefsType = Class.forName("com.heytap.health.base.sp.SPUtils", false, loader);
+            Object prefs = prefsType.getMethod("getInstance").invoke(null);
+            Object stored = prefs.getClass().getMethod("getString", String.class)
+                    .invoke(prefs, "account_token");
+            if (stored instanceof String text && !text.isBlank()) return text;
+        } catch (Throwable ignored) { }
+        return null;
+    }
+
+    private boolean storedLoginFlag() {
+        if (accountBridge.storedLogin()) return true;
+        try {
+            Class<?> prefsType = Class.forName("com.heytap.health.base.sp.SPUtils", false, loader);
+            Object prefs = prefsType.getMethod("getInstance").invoke(null);
+            return Boolean.TRUE.equals(prefs.getClass()
+                    .getMethod("getBoolean", String.class, boolean.class)
+                    .invoke(prefs, "login_status", false));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private boolean usableStoredAccount() {
+        if (usableAccount(accountBridge.readStoredSsoid())) return true;
+        if (usableAccount(accountBridge.readSsoid())) return true;
+        try {
+            Class<?> prefsType = Class.forName("com.heytap.health.base.sp.SPUtils", false, loader);
+            Object prefs = prefsType.getMethod("getInstance").invoke(null);
+            Object stored = prefs.getClass().getMethod("getString", String.class)
+                    .invoke(prefs, "user_ssoid");
+            return stored instanceof String text && usableAccount(text);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private boolean touristMode() {
+        try {
+            Class<?> helper = Class.forName(
+                    "com.heytap.health.base.tourist.TouristHelper", false, loader);
+            if (Boolean.TRUE.equals(helper.getMethod("getIsInTouristMode").invoke(null))) {
+                return true;
+            }
+        } catch (Throwable ignored) { }
+        if (accountBridge.touristMode()) return true;
+        try {
+            Class<?> prefsType = Class.forName("com.heytap.health.base.sp.SPUtils", false, loader);
+            Object prefs = prefsType.getMethod("getInstance").invoke(null);
+            return Boolean.TRUE.equals(prefs.getClass()
+                    .getMethod("getBoolean", String.class, boolean.class)
+                    .invoke(prefs, "tourist_mode", false));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private String legacyTokenIfEligible() {
+        boolean agentLogin = legacyToken.isLogin(context);
+        String token = legacyToken.token(context);
+        boolean storedLogin = storedLoginFlag();
+        boolean usableSsoid = usableStoredAccount();
+        boolean tourist = touristMode();
+        int acState = accountBridge.readAcState(context);
+        boolean eligible = OHealthLegacyToken.eligible(
+                storedLogin, usableSsoid, tourist, acState, agentLogin);
+        boolean present = token != null;
+        boolean used = eligible && present;
+        if (legacyTokenLogged.compareAndSet(false, true)) {
+            String line = "OHEALTH_ACCOUNT_LEGACY_TOKEN present=" + present + " used=" + used;
+            HookRuntime.log(line);
+            OHealthDeviceHook.traceLine(context, line);
+        }
+        return used ? token : null;
     }
 
     /** True when the request interceptor would refuse the call with 10101. */
