@@ -120,6 +120,10 @@ public final class SessionLog {
         File out = new File(dir, BUNDLE + "-" + stamp + ".zip");
         StringBuilder text = new StringBuilder();
         text.append("miband-oplusbridge debug\n");
+        text.append("module ").append(BuildConfig.VERSION_CODE).append(' ')
+                .append(BuildConfig.VERSION_NAME).append('\n');
+        String profile = bindingProfileForExport(context);
+        if (!profile.isBlank()) text.append("binding ").append(profile).append('\n');
         File live = new File(context.getNoBackupFilesDir(), "live-status.txt");
         if (live.isFile() && live.length() < 512) {
             text.append("live-status ").append(new String(Files.readAllBytes(live.toPath()), StandardCharsets.UTF_8).trim()).append('\n');
@@ -230,6 +234,45 @@ public final class SessionLog {
     private static File[] voiceSampleFiles(Context context) {
         File directory = new File(context.getNoBackupFilesDir(), "voice-samples");
         return directory.listFiles((parent, name) -> name.startsWith("voice-") && name.endsWith(".raw"));
+    }
+
+    private static String bindingProfileForExport(Context context) {
+        try {
+            return bindingProfile(new BindingStore(context).read());
+        } catch (Throwable unavailable) {
+            return "";
+        }
+    }
+
+    /** GATT adaptation fields only. Never export the token, address, user id or region. */
+    static String bindingProfile(org.json.JSONObject binding) {
+        if (binding == null) return "";
+        try {
+            org.json.JSONObject out = new org.json.JSONObject();
+            for (String key : new String[]{"model", "productId", "firmware"}) {
+                String value = binding.optString(key, "");
+                if (!value.isBlank()) out.put(key, value);
+            }
+            for (String key : new String[]{"type", "accessType"}) {
+                if (binding.has(key)) out.put(key, binding.optInt(key));
+            }
+            String authentication = binding.optString("authenticationBranch", "");
+            if (!authentication.isBlank()) out.put("authenticationBranch", authentication);
+            org.json.JSONObject uuids = binding.optJSONObject("privateUUID");
+            org.json.JSONObject safeUuids = new org.json.JSONObject();
+            if (uuids != null) {
+                for (String key : new String[]{"service", "protoRX", "protoTX", "fitness",
+                        "mass", "otaRX", "otaTX", "voice"}) {
+                    String value = uuids.optString(key, "");
+                    if (!value.isBlank()) safeUuids.put(key, value);
+                }
+            }
+            out.put("privateUUID", safeUuids);
+            out.put("hasPrivateUUID", safeUuids.length() > 0);
+            return out.toString();
+        } catch (org.json.JSONException invalid) {
+            return "";
+        }
     }
 
     private static String readme() {

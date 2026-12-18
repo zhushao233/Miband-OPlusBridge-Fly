@@ -93,6 +93,10 @@ public final class CredentialProvider extends ContentProvider {
                     requireSelf(self);
                     yield importFromDatabase(extras);
                 }
+                case "listFromDatabase" -> {
+                    requireSelf(self);
+                    yield listFromDatabase();
+                }
                 case "openDiagnostics" -> {
                     requireSelf(self);
                     JSONObject binding = store.read();
@@ -343,6 +347,29 @@ public final class CredentialProvider extends ContentProvider {
         boolean ready = record.optString("missing").isBlank()
                 && TransportObservation.supportsLive(observation, record.optString("model", ""));
         return result(ready ? "BINDING_SAVED" : "BINDING_INCOMPLETE");
+    }
+
+    private Bundle listFromDatabase() throws Exception {
+        MiFitnessDatabase.Snapshot snapshot;
+        try {
+            snapshot = MiFitnessDatabase.read(getContext());
+        } catch (MiFitnessDatabase.Failure failure) {
+            io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(getContext(),
+                    "bridge IMPORT_DB_LIST_FAIL " + failure.code);
+            return result(failure.code);
+        }
+        java.util.List<MiFitnessDeviceRows.Row> rows = MiFitnessDeviceRows.select(snapshot.details, "");
+        if (rows.isEmpty()) return result("NO_BAND_KEY");
+        io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(getContext(),
+                "bridge IMPORT_DB_LIST count=" + rows.size());
+        Bundle out = result("DATABASE_BANDS");
+        String[] choices = new String[rows.size()];
+        for (int index = 0; index < rows.size(); index++) {
+            MiFitnessDeviceRows.Row row = rows.get(index);
+            choices[index] = row.address + "\t" + row.model + "\t" + row.name;
+        }
+        out.putStringArray("choices", choices);
+        return out;
     }
 
     private Bundle importFromDatabase(Bundle extras) throws Exception {

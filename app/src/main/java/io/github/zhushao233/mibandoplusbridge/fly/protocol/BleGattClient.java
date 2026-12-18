@@ -32,6 +32,8 @@ final class BleGattClient implements AutoCloseable {
     static final UUID CMD_WRITE = UUID.fromString("00000052-0000-1000-8000-00805f9b34fb");
     static final UUID ACTIVITY = UUID.fromString("00000053-0000-1000-8000-00805f9b34fb");
     static final UUID UPLOAD = UUID.fromString("00000055-0000-1000-8000-00805f9b34fb");
+    static final UUID V2_RX = UUID.fromString("0000005e-0000-1000-8000-00805f9b34fb");
+    static final UUID V2_TX = UUID.fromString("0000005f-0000-1000-8000-00805f9b34fb");
     private static final int ATT_PAYLOAD = 20;
     private final Context context;
     private final BluetoothDevice device;
@@ -40,9 +42,11 @@ final class BleGattClient implements AutoCloseable {
     private final UUID writeUuid;
     private final UUID activityUuid;
     private final UUID uploadUuid;
+    private final boolean privateUuids;
     // The reader blocks inside a GATT write during the handshake while fitness
     // notifications are already arriving. A short queue aborts that sync.
     private final BlockingQueue<Rx> incoming = new ArrayBlockingQueue<>(128);
+    private final BlockingQueue<byte[]> v2Incoming = new ArrayBlockingQueue<>(128);
     private final BlockingQueue<byte[]> transportAcks = new ArrayBlockingQueue<>(8);
     private final AtomicReference<String> failure = new AtomicReference<>();
     private final CountDownLatch ready = new CountDownLatch(1);
@@ -50,6 +54,8 @@ final class BleGattClient implements AutoCloseable {
     private volatile BluetoothGatt gatt;
     private volatile BluetoothGattCharacteristic writer;
     private volatile BluetoothGattCharacteristic upload;
+    private volatile UUID v2ReadUuid;
+    private volatile boolean v2;
     private volatile boolean writerNotifies;
     private volatile boolean closed;
     private volatile boolean servicesReady;
@@ -73,6 +79,7 @@ final class BleGattClient implements AutoCloseable {
         this.context = context;
         this.device = device;
         JSONObject uuids = binding.optJSONObject("privateUUID");
+        this.privateUuids = uuids != null;
         this.serviceUuid = uuid(uuids, "service", FE95);
         this.readUuid = uuid(uuids, "protoRX", CMD_READ);
         this.writeUuid = uuid(uuids, "protoTX", CMD_WRITE);
@@ -90,6 +97,37 @@ final class BleGattClient implements AutoCloseable {
         if (!ready.await(20, TimeUnit.SECONDS)) throw new SppDiagnosticClient.Failure("BLE_READY_TIMEOUT");
         String error = failure.get();
         if (error != null) throw new SppDiagnosticClient.Failure(error);
+    }
+
+    boolean isV2() {
+        return v2;
+    }
+
+    /** Sends one complete SPP V2 packet on the 005f write characteristic, split by MTU. */
+    void writeV2(byte[] packet) throws Exception {
+        BluetoothGattCharacteristic target = writer;
+        if (target == null || gatt == null) throw new SppDiagnosticClient.Failure("BLE_DISCONNECTED");
+        int budget = writeBudget();
+        if (budget < 8) throw new SppDiagnosticClient.Failure("BLE_WRITE_FAILED");
+        for (int offset = 0; offset < packet.length; offset += budget) {
+            int end = Math.min(offset + budget, packet.length);
+            writeRaw(target, Arrays.copyOfRange(packet, offset, end));
+        }
+    }
+
+    byte[] takeV2(long timeoutMs) throws Exception {
+        String error = failure.get();
+        if (error != null) throw new SppDiagnosticClient.Failure(error);
+        byte[] chunk = v2Incoming.poll(timeoutMs, TimeUnit.MILLISECONDS);
+        if (chunk != null) {
+            error = failure.get();
+            if (error != null && chunk.length == 0) throw new SppDiagnosticClient.Failure(error);
+            return chunk;
+        }
+        if (closed) throw new SppDiagnosticClient.Failure("CANCELLED");
+        error = failure.get();
+        if (error != null) throw new SppDiagnosticClient.Failure(error);
+        throw new SppDiagnosticClient.Failure("BLE_READ_TIMEOUT");
     }
 
     void writeUpload(byte[] payload, boolean encrypted, int counter) throws Exception {
@@ -155,6 +193,8 @@ final class BleGattClient implements AutoCloseable {
         Thread writer = writerThread;
         if (writer != null) writer.interrupt();
         incoming.offer(new Rx(new byte[0], false, false));
+        v2Incoming.clear();
+        v2Incoming.offer(new byte[0]);
         transportAcks.offer(new byte[0]);
     }
 
@@ -332,15 +372,59 @@ final class BleGattClient implements AutoCloseable {
             }
             BluetoothGattService service = gatt.getService(serviceUuid);
             if (service == null) service = gatt.getService(FE95);
+            BluetoothGattCharacteristic reader = service == null ? null : service.getCharacteristic(readUuid);
+            BluetoothGattCharacteristic writerChar = service == null ? null : service.getCharacteristic(writeUuid);
+            if (reader == null || writerChar == null) {
+                BluetoothGattService v2Service = gatt.getService(FE95);
+                BluetoothGattCharacteristic v2rx = v2Service == null ? null : v2Service.getCharacteristic(V2_RX);
+                BluetoothGattCharacteristic v2tx = v2Service == null ? null : v2Service.getCharacteristic(V2_TX);
+                if (v2rx != null && v2tx != null) {
+                    service = v2Service;
+                    reader = v2rx;
+                    writerChar = v2tx;
+                    v2 = true;
+                    v2ReadUuid = v2rx.getUuid();
+                    SessionLog.line(context, "ble v2 service=" + v2Service.getUuid());
+                }
+            }
+            if (reader == null || writerChar == null) {
+                // The database import does not carry Mi Fitness privateUUID. Some BLE-only
+                // models keep protoRX/protoTX in another service; accept only one exact pair.
+                BluetoothGattService alternate = null;
+                int candidates = 0;
+                for (BluetoothGattService candidate : gatt.getServices()) {
+                    if (candidate == null) continue;
+                    if (service != null && candidate.getUuid().equals(service.getUuid())) continue;
+                    if (candidate.getCharacteristic(readUuid) != null
+                            && candidate.getCharacteristic(writeUuid) != null) {
+                        alternate = candidate;
+                        candidates++;
+                    }
+                }
+                if (candidates == 1) {
+                    service = alternate;
+                    reader = service.getCharacteristic(readUuid);
+                    writerChar = service.getCharacteristic(writeUuid);
+                    SessionLog.line(context, "ble service fallback " + service.getUuid()
+                            + " privateUUID=" + privateUuids);
+                }
+            }
             if (service == null) {
+                logGatt(gatt);
                 fail("BLE_SERVICE_MISSING");
                 return;
             }
-            BluetoothGattCharacteristic reader = service.getCharacteristic(readUuid);
-            writer = service.getCharacteristic(writeUuid);
-            upload = service.getCharacteristic(uploadUuid);
-            BluetoothGattCharacteristic fitness = service.getCharacteristic(activityUuid);
+            if (!v2 && reader != null && writerChar != null
+                    && V2_RX.equals(reader.getUuid()) && V2_TX.equals(writerChar.getUuid())) {
+                v2 = true;
+                v2ReadUuid = reader.getUuid();
+                SessionLog.line(context, "ble v2 service=" + service.getUuid());
+            }
+            writer = writerChar;
+            upload = v2 ? null : service.getCharacteristic(uploadUuid);
+            BluetoothGattCharacteristic fitness = v2 ? null : service.getCharacteristic(activityUuid);
             if (reader == null || writer == null) {
+                logGatt(gatt);
                 fail("BLE_CHARACTERISTIC_MISSING");
                 return;
             }
@@ -423,8 +507,31 @@ final class BleGattClient implements AutoCloseable {
         }
     };
 
+    private void logGatt(BluetoothGatt link) {
+        try {
+            SessionLog.line(context, "ble gatt expected service=" + serviceUuid
+                    + " rx=" + readUuid + " tx=" + writeUuid
+                    + " privateUUID=" + privateUuids + " services=" + link.getServices().size());
+            for (BluetoothGattService service : link.getServices()) {
+                StringBuilder line = new StringBuilder("ble service ")
+                        .append(service.getUuid()).append(" chars=");
+                for (BluetoothGattCharacteristic characteristic : service.getCharacteristics()) {
+                    if (line.length() > 4096) break;
+                    line.append(characteristic.getUuid()).append(':')
+                            .append(Integer.toHexString(characteristic.getProperties())).append(',');
+                }
+                SessionLog.line(context, line.toString());
+            }
+        } catch (Throwable ignored) { }
+    }
+
     private void onValue(BluetoothGattCharacteristic characteristic, byte[] value) {
         if (closed || characteristic == null || value == null || value.length == 0) return;
+        if (v2) {
+            if (v2ReadUuid != null && !v2ReadUuid.equals(characteristic.getUuid())) return;
+            if (!v2Incoming.offer(Arrays.copyOf(value, value.length))) fail("BLE_RX_OVERFLOW");
+            return;
+        }
         long now = System.nanoTime();
         if (previousNotification != null && now - previousAt < 5_000_000L
                 && Arrays.equals(previousNotification, value)) return;
@@ -548,6 +655,8 @@ final class BleGattClient implements AutoCloseable {
         ready.countDown();
         // Wake a live read. Otherwise it sits out the rest of its poll after the link is already dead.
         incoming.offer(new Rx(new byte[0], false, false));
+        v2Incoming.clear();
+        v2Incoming.offer(new byte[0]);
     }
 
     private void abortLink(String code) {

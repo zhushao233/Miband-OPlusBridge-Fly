@@ -55,6 +55,14 @@ public final class OHealthHealthImportHookTest {
                 "token", true, true, "account-a", "account-a"));
     }
 
+    @Test public void cachedAccountPrefersObservedThenStored() {
+        assertEquals("account-a", OHealthHealthImportHook.cachedAccount("account-a", "account-b"));
+        assertEquals("account-b", OHealthHealthImportHook.cachedAccount("", "account-b"));
+        assertEquals("account-b", OHealthHealthImportHook.cachedAccount(null, "account-b"));
+        assertNull(OHealthHealthImportHook.cachedAccount("", null));
+        assertNull(OHealthHealthImportHook.cachedAccount(" ", " "));
+    }
+
     @Test public void storedTokenMustBelongToTheCurrentAccount() {
         assertNull(OHealthHealthImportHook.storedTokenForFallback(
                 "token", true, false, "account-a", "account-b"));

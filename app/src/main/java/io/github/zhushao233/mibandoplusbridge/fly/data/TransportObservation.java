@@ -25,8 +25,11 @@ public final class TransportObservation {
      */
     public static JSONObject liveProfile(Context context, String model) {
         JSONObject saved = read(context);
-        if (supportsLive(saved, model)) return saved;
         JSONObject known = knownProfile(model);
+        if (supportsLive(saved, model) && (known == null || saved.has("recordedAtMs")
+                || known.optString("transport").equals(saved.optString("transport")))) {
+            return saved;
+        }
         if (known == null) return saved;
         write(context, known);
         return known;
@@ -46,7 +49,7 @@ public final class TransportObservation {
                     .put("authOobPresent", false)
                     .put("authAppDeviceIdPresent", false)
                     .put("authImplementation", "WearAuthV2");
-            if (model.contains(".m66")) {
+            if (model.contains(".m66") || model.contains(".q69")) {
                 profile.put("transport", "GATT");
                 return profile;
             }

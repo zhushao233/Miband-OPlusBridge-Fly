@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package io.github.zhushao233.mibandoplusbridge.fly.data;
 
+import org.json.JSONObject;
 import org.junit.Test;
 
 import java.io.ByteArrayInputStream;
@@ -151,6 +152,33 @@ public final class SessionLogTest {
             from += SessionLog.START_MARK.length();
         }
         return count;
+    }
+
+    @Test public void bindingProfileKeepsGattUuidsAndDropsCredentials() throws Exception {
+        JSONObject binding = new JSONObject()
+                .put("model", "miwear.watch.q69cn")
+                .put("productId", "product-1")
+                .put("firmware", "1.0.0")
+                .put("address", "AA:BB:CC:DD:EE:FF")
+                .put("token", "0123456789abcdef0123456789abcdef")
+                .put("userId", "user-1")
+                .put("region", "CN")
+                .put("privateUUID", new JSONObject()
+                        .put("service", "0000fe95-0000-1000-8000-00805f9b34fb")
+                        .put("protoRX", "00000051-0000-1000-8000-00805f9b34fb"));
+        String profile = SessionLog.bindingProfile(binding);
+        JSONObject out = new JSONObject(profile);
+        assertEquals("miwear.watch.q69cn", out.getString("model"));
+        assertTrue(out.getBoolean("hasPrivateUUID"));
+        assertEquals("0000fe95-0000-1000-8000-00805f9b34fb",
+                out.getJSONObject("privateUUID").getString("service"));
+        assertFalse(profile.contains("token"));
+        assertFalse(profile.contains("AA:BB"));
+        assertFalse(profile.contains("user-1"));
+        assertFalse(profile.contains("region"));
+        assertFalse(new JSONObject(SessionLog.bindingProfile(
+                new JSONObject().put("model", "miwear.watch.q69cn")))
+                .getBoolean("hasPrivateUUID"));
     }
 
     @Test public void archiveOmitsVoiceSamplesWhenCaptureIsOff() throws Exception {

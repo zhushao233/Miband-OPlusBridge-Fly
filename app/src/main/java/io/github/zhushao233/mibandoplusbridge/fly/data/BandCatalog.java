@@ -15,7 +15,7 @@ public final class BandCatalog {
     private static final Pattern ADVERTISED = Pattern.compile(
             "(?i)(?:xiaomi\\s+)?(?:smart\\s+)?band\\s+(8|9|10|11)(?:\\s+(pro|active|nfc))?");
     private static final Pattern REDMI = Pattern.compile(
-            "(?i)redmi\\s+(?:smart\\s+)?band\\s*(pro|2|3)?");
+            "(?i)redmi\\s+(?:smart\\s+)?band\\s*(pro|2|3|4)?");
 
     private BandCatalog() {}
 
@@ -60,6 +60,7 @@ public final class BandCatalog {
             {"miwear.watch.q66nfc", "小米手环11 NFC", "band"},
             {"miwear.watch.q66tc", "小米手环11 陶瓷版", "band"},
             {"miwear.watch.q66", "小米手环11", "band"},
+            {"miwear.watch.q69", "Redmi手环4", "band"},
             {"mijia.watch.band01", "Redmi手环", "band"},
             {"mijia.watch.m69", "Redmi手环2", "band"},
             {"hqbd3.watch.l67", "小米手环7 Pro", "watch"},

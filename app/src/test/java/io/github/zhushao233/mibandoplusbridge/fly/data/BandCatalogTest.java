@@ -37,6 +37,8 @@ public final class BandCatalogTest {
         assertEquals("小米手环10 NFC", BandCatalog.displayName("miwear.watch.o66gln", ""));
         assertEquals("小米手环10 Pro", BandCatalog.displayName("miwear.watch.p67cn", "Xiaomi Smart Band 10 Pro 9C00"));
         assertEquals("小米手环11", BandCatalog.displayName("miwear.watch.q66cn", "Xiaomi Smart Band 11 F488"));
+        assertEquals("Redmi手环4", BandCatalog.displayName("miwear.watch.q69cn", ""));
+        assertEquals("WRISTBAND", BandCatalog.spaceType("miwear.watch.q69cn"));
     }
 
     @Test public void bluetoothNamesIdentifySupportedBandsWithoutModel() {
@@ -48,6 +50,7 @@ public final class BandCatalogTest {
         assertEquals("小米手环11", BandCatalog.displayName(null, "小米手环11"));
         assertTrue(BandCatalog.looksLikeBand("Xiaomi Smart Band 8 ABCD"));
         assertTrue(BandCatalog.looksLikeBand("Redmi Smart Band 3"));
+        assertEquals("红米手环4", BandCatalog.displayName(null, "Redmi Smart Band 4"));
         assertEquals("红米手环 Pro", BandCatalog.displayName(null, "Redmi Band Pro"));
         assertTrue(BandCatalog.looksLikeBand("Xiaomi Smart Band 10 1111"));
         assertFalse(BandCatalog.looksLikeBand("WH-1000XM5"));

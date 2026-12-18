@@ -171,6 +171,31 @@ public final class BandStateRepository {
         }
     }
 
+    /**
+     * Clears the public identity before switching to another binding. Health history stays in
+     * its per-device stores; only the current device card/state is forgotten.
+     */
+    public void resetForSwitch() {
+        synchronized (STATE_LOCK) {
+            LocalPrefs state = state();
+            boolean changed = state.edit()
+                    .putBoolean("registered", false).putBoolean("connected", false)
+                    .remove("deviceId").remove("identitySource").remove("name").remove("mac")
+                    .remove("modelId").remove("firmware")
+                    .remove("battery").remove("charging").remove("chargerState")
+                    .remove("verifiedFirmware").remove("verifiedHardware").remove("sku")
+                    .remove("stepsToday").remove("stepsAtMs")
+                    .remove("heartRate").remove("heartRateAtMs")
+                    .remove("sleepMinutes").remove("sleepAtMs")
+                    .remove("stress").remove("stressAtMs").remove("lastSyncAtMs")
+                    .remove("registeredAtMs")
+                    .putLong("lastUpdateMs", System.currentTimeMillis())
+                    .putLong("revision", state.getLong("revision", 0) + 1).commit();
+            if (!changed) throw new IllegalStateException("BAND_STATE_STORAGE_FAILED");
+            context.getContentResolver().notifyChange(DeviceCardProvider.URI, null);
+        }
+    }
+
     public void unregisterDevice() {
         synchronized (STATE_LOCK) {
             LocalPrefs state = state();

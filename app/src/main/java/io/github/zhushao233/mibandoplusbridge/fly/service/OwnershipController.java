@@ -362,6 +362,17 @@ public final class OwnershipController {
                 + "com.heytap.health.watch.commonnotification.HeytapNotificationListenerService";
     }
 
+    /** Drops host-side device caches after the active binding changes. The user reopens the host UI. */
+    public static boolean invalidateHosts() {
+        try {
+            execute("am force-stop com.heytap.health", 8);
+            execute("am force-stop com.heytap.mydevices", 8);
+            return true;
+        } catch (Failure ignored) {
+            return false;
+        }
+    }
+
     /** One fixed component. Shell uid may run this; the app cannot grant its own listener. */
     public static boolean allowHealthListener() {
         try {

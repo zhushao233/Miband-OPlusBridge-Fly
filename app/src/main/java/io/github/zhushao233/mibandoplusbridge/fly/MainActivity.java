@@ -27,7 +27,6 @@ import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.HorizontalScrollView;
@@ -43,6 +42,7 @@ import androidx.core.content.ContextCompat;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.hchen.himiuix.MiuixBasicView;
 import com.itos.coui.host.CouiConfirmDialog;
+import com.itos.coui.host.CouiDeviceSwitcherDialog;
 import com.itos.coui.host.CouiLoadingDialog;
 import com.itos.coui.host.CouiMenuRowView;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BandCatalog;
@@ -132,6 +132,7 @@ public final class MainActivity extends AppCompatActivity {
 
     private TextView deviceName;
     private TextView connectionStatus;
+    private TextView connectionArrow;
     private TextView deviceSub;
     private TextView batteryValue;
     private TextView lastSyncValue;
@@ -215,6 +216,9 @@ public final class MainActivity extends AppCompatActivity {
     private boolean callPermissionsAsked;
     private boolean changingOwnership;
     private CouiLoadingDialog addToHealthDialog;
+    private CouiLoadingDialog addDeviceLoading;
+    private CouiDeviceSwitcherDialog deviceSwitcher;
+    private CouiDeviceSwitcherDialog devicePicker;
     private boolean versionPromptShown;
     private boolean launchHostAfterOpen;
     private boolean profileAfterRestore;
@@ -503,13 +507,25 @@ public final class MainActivity extends AppCompatActivity {
         copy.setOrientation(LinearLayout.VERTICAL);
         top.addView(copy, new LinearLayout.LayoutParams(0, -2, 1f));
 
+        LinearLayout statusRow = new LinearLayout(this);
+        statusRow.setOrientation(LinearLayout.HORIZONTAL);
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
+        statusRow.setOnClickListener(view -> showDeviceSwitcher());
+        copy.addView(statusRow, textParams(0, 0, 0, 4));
+
         connectionStatus = text(14, R.color.accent, true);
         connectionStatus.setText("● 等待连接");
-        copy.addView(connectionStatus, textParams(0, 0, 0, 4));
+        statusRow.addView(connectionStatus, new LinearLayout.LayoutParams(-2, -2));
+
+        connectionArrow = text(14, R.color.on_surface_variant, true);
+        connectionArrow.setText("▾");
+        connectionArrow.setPadding(dp(4), 0, 0, 0);
+        statusRow.addView(connectionArrow, new LinearLayout.LayoutParams(-2, -2));
 
         deviceName = text(29, R.color.on_surface, true);
         deviceName.setText("小米手环");
         deviceName.setLetterSpacing(-0.03f);
+        deviceName.setOnClickListener(view -> showDeviceSwitcher());
         copy.addView(deviceName, textParams(0, 0, 0, 4));
 
         deviceSub = text(13, R.color.on_surface_variant, false);
@@ -615,6 +631,139 @@ public final class MainActivity extends AppCompatActivity {
         pair.setSummary("配对后再导入本地绑定");
         MiuixBasicView scope = devicePage.navRow(prep, "启用模块作用域", this::showSetupGuide);
         scope.setSummary("小米运动健康、OPPO 健康、设备空间");
+    }
+
+    private void showDeviceSwitcher() {
+        if (!isUnlocked()) {
+            showStatus("解锁手机后再切换设备。");
+            return;
+        }
+        if (!hasBluetoothPermission()) {
+            showStatus("授权附近设备后再切换手环。");
+            return;
+        }
+        BluetoothAdapter adapter = getSystemService(BluetoothManager.class).getAdapter();
+        if (adapter == null) {
+            showStatus("这台手机需要蓝牙才能切换设备。");
+            return;
+        }
+        java.util.Set<BluetoothDevice> devices;
+        try {
+            devices = adapter.getBondedDevices();
+        } catch (SecurityException denied) {
+            showStatus("授权附近设备后再切换手环。");
+            return;
+        }
+        List<BluetoothDevice> bands = new ArrayList<>();
+        if (devices != null) {
+            for (BluetoothDevice device : devices) {
+                if (BandCatalog.looksLikeBand(device.getName())) bands.add(device);
+            }
+        }
+        if (bands.isEmpty()) {
+            showStatus("先在系统蓝牙中配对手环，再回来切换。");
+            return;
+        }
+        bands.sort(Comparator.comparing(
+                device -> BandCatalog.displayName(null, device.getName()), String.CASE_INSENSITIVE_ORDER));
+        String active = "";
+        try {
+            JSONObject binding = new BindingStore(this).read();
+            if (binding != null) active = binding.optString("address", "");
+        } catch (Exception ignored) { }
+        String[] labels = new String[bands.size()];
+        String[] macs = new String[bands.size()];
+        String[] addresses = new String[bands.size()];
+        int currentIndex = -1;
+        for (int index = 0; index < bands.size(); index++) {
+            BluetoothDevice device = bands.get(index);
+            String mac = device.getAddress() == null ? "" : device.getAddress().toUpperCase(Locale.ROOT);
+            String label = BandCatalog.displayName(null, device.getName());
+            labels[index] = label;
+            macs[index] = mac;
+            addresses[index] = mac;
+            if (!mac.isBlank() && mac.equalsIgnoreCase(active)) currentIndex = index;
+        }
+        final int selectedIndex = currentIndex;
+        deviceSwitcher = CouiDeviceSwitcherDialog.show(
+                this,
+                "切换设备",
+                "选择后会重新读取本地绑定并重启连接。",
+                "添加设备",
+                true,
+                labels,
+                macs,
+                selectedIndex,
+                color(R.color.accent),
+                UiStyle.contourGlow(this),
+                index -> {
+                    dismissDeviceSwitcher();
+                    if (index == selectedIndex) {
+                        showStatus("当前已是 " + labels[index] + "。");
+                    } else {
+                        switchDevice(addresses[index]);
+                    }
+                },
+                this::addDeviceFromDatabase,
+                () -> deviceSwitcher = null);
+    }
+
+    private void dismissDeviceSwitcher() {
+        CouiDeviceSwitcherDialog dialog = deviceSwitcher;
+        deviceSwitcher = null;
+        if (dialog != null) dialog.dismiss();
+    }
+
+    private void switchDevice(String address) {
+        if (changingOwnership || worker.isShutdown()) return;
+        if (!rootGranted) {
+            requestRoot();
+            return;
+        }
+        if (!isUnlocked() || !hasBluetoothPermission()) {
+            showStatus("解锁手机并授权附近设备后再切换。");
+            return;
+        }
+        changingOwnership = true;
+        updateControls();
+        showStatus("正在切换设备…");
+        worker.execute(() -> {
+            String message;
+            boolean paused = false;
+            try {
+                BandLiveService.pauseForDiagnostic(this);
+                paused = true;
+                Bundle selected = new Bundle();
+                selected.putString("address", address);
+                Bundle response = getContentResolver().call(
+                        CredentialProvider.URI, "importFromDatabase", null, selected);
+                String status = response == null ? "" : response.getString("status", "");
+                if (!"BINDING_SAVED".equals(status) && !"BINDING_INCOMPLETE".equals(status)) {
+                    throw new IllegalStateException("BINDING_IMPORT_" + status);
+                }
+                BandStateRepository repository = new BandStateRepository(this);
+                OwnershipController owner = new OwnershipController(this);
+                repository.resetForSwitch();
+                repository.registerDevice();
+                if (!owner.nativeReady()) owner.takeOver();
+                OwnershipController.invalidateHosts();
+                message = "已切换到 " + BandCatalog.displayName(response.getString("model", ""), "")
+                        + "，请重新打开 OPPO 健康查看设备。";
+            } catch (Exception failure) {
+                message = "切换待重试：" + Copy.ownershipFailure(failureCode(failure));
+            } finally {
+                if (paused) BandLiveService.resumeAfterDiagnostic(this);
+            }
+            String visible = message;
+            main.post(() -> {
+                if (isDestroyed()) return;
+                changingOwnership = false;
+                showStatus(visible);
+                updateControls();
+                refreshDevice();
+                refreshBindingStatus();
+            });
+        });
     }
 
     private void syncNow() {
@@ -2235,6 +2384,9 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     @Override protected void onDestroy() {
+        dismissAddDeviceLoading();
+        dismissDevicePicker();
+        dismissDeviceSwitcher();
         dismissAddToHealthLoading();
         finishManualSyncFeedback();
         if (syncReceiverRegistered) {
@@ -3028,6 +3180,124 @@ public final class MainActivity extends AppCompatActivity {
                 .setTitle("选择要导入的手环")
                 .setItems(labels, (dialog, which) -> importFromDatabase(addresses[which]))
                 .show();
+    }
+
+    private void addDeviceFromDatabase() {
+        if (changingOwnership || worker.isShutdown() || addDeviceLoading != null) return;
+        if (!rootGranted) {
+            requestRoot();
+            return;
+        }
+        if (!isUnlocked()) {
+            showStatus("解锁手机后再添加设备。");
+            return;
+        }
+        addDeviceLoading = CouiLoadingDialog.show(
+                this, "正在寻找新设备…", UiStyle.contourGlow(this));
+        worker.execute(() -> {
+            List<String[]> fresh = new ArrayList<>();
+            try {
+                Bundle response = getContentResolver().call(
+                        CredentialProvider.URI, "listFromDatabase", null, null);
+                String status = response == null ? "" : response.getString("status", "");
+                if ("DATABASE_BANDS".equals(status)) {
+                    String active = "";
+                    JSONObject binding = new BindingStore(this).read();
+                    if (binding != null) active = binding.optString("address", "");
+                    String[] choices = response.getStringArray("choices");
+                    if (choices != null) {
+                        for (String choice : choices) {
+                            String[] parts = choice.split("\t", 3);
+                            String address = parts.length > 0
+                                    ? parts[0].trim().toUpperCase(Locale.ROOT) : "";
+                            if (address.isEmpty() || address.equalsIgnoreCase(active)) continue;
+                            String model = parts.length > 1 ? parts[1] : "";
+                            String name = parts.length > 2 ? parts[2] : "";
+                            fresh.add(new String[]{address, model, name});
+                        }
+                    }
+                }
+            } catch (Exception ignored) { }
+            if (fresh.isEmpty()) {
+                main.post(() -> {
+                    if (isDestroyed()) return;
+                    dismissAddDeviceLoading();
+                    showManualImportPrompt();
+                });
+            } else if (fresh.size() == 1) {
+                String address = fresh.get(0)[0];
+                main.post(() -> {
+                    if (isDestroyed()) return;
+                    dismissAddDeviceLoading();
+                    dismissDeviceSwitcher();
+                    switchDevice(address);
+                });
+            } else {
+                String[][] choices = fresh.toArray(new String[0][]);
+                main.post(() -> {
+                    if (isDestroyed()) return;
+                    dismissAddDeviceLoading();
+                    dismissDeviceSwitcher();
+                    showNewDevicePicker(choices);
+                });
+            }
+        });
+    }
+
+    private void dismissAddDeviceLoading() {
+        CouiLoadingDialog dialog = addDeviceLoading;
+        addDeviceLoading = null;
+        if (dialog != null) dialog.dismiss();
+    }
+
+    private void showNewDevicePicker(String[][] choices) {
+        String[] labels = new String[choices.length];
+        String[] addresses = new String[choices.length];
+        String[] macs = new String[choices.length];
+        for (int index = 0; index < choices.length; index++) {
+            addresses[index] = choices[index][0];
+            macs[index] = choices[index][0];
+            labels[index] = BandCatalog.displayName(choices[index][1], choices[index][2]);
+        }
+        devicePicker = CouiDeviceSwitcherDialog.show(
+                this,
+                "选择要添加的手环",
+                "选择后会导入该手环的绑定并切换过去。",
+                "取消",
+                false,
+                labels,
+                macs,
+                -1,
+                color(R.color.accent),
+                UiStyle.contourGlow(this),
+                index -> {
+                    dismissDevicePicker();
+                    switchDevice(addresses[index]);
+                },
+                this::dismissDevicePicker,
+                () -> devicePicker = null);
+    }
+
+    private void dismissDevicePicker() {
+        CouiDeviceSwitcherDialog dialog = devicePicker;
+        devicePicker = null;
+        if (dialog != null) dialog.dismiss();
+    }
+
+    private void showManualImportPrompt() {
+        CouiConfirmDialog.show(
+                this,
+                "没寻找到新设备",
+                "是否手动导入？",
+                "取消",
+                "手动导入",
+                color(R.color.accent),
+                UiStyle.contourGlow(this),
+                null,
+                () -> {
+                    dismissDeviceSwitcher();
+                    startActivity(SecondaryActivity.intent(this, SecondaryActivity.PAGE_BINDING));
+                });
     }
 
     // ---- connection profile capture ----

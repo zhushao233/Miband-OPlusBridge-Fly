@@ -58,6 +58,7 @@ public final class SppDiagnosticClient implements AutoCloseable {
     private final int[] receivedAt = new int[256];
     private BluetoothSocket socket;
     private BleGattClient ble;
+    private boolean bleV2;
     private int framing;
     private int v1EncryptCounter = 1;
     /** The on-wire header is two bytes. The CCM nonce includes this counter and the session key, so counting from 1 again after 0xffff repeats a nonce. */
@@ -468,6 +469,7 @@ public final class SppDiagnosticClient implements AutoCloseable {
     }
 
     private Result runLocked(BandWeatherEncoder.Sample weather, boolean inspectCities) throws Exception {
+        bleV2 = false;
         Inputs binding = loadInputs();
         var watchdog = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread thread = new Thread(r, "OplusBandDiagnosticDeadline");
@@ -511,17 +513,34 @@ public final class SppDiagnosticClient implements AutoCloseable {
             }
             progress.accept("CONNECTING");
             if ("GATT".equals(binding.transport())) {
-                framing = 2;
-                peerPayloadLimit = 512;
                 BleGattClient client = new BleGattClient(context, device, binding.binding());
                 synchronized (this) {
                     if (closed) throw new Failure("CANCELLED");
                     ble = client;
                 }
                 client.connect();
-                SessionLog.line(context, "version framing=2 transport=GATT sdk="
-                        + safe(binding.observation().optString("versionName"))
-                        + " queue=" + safe(binding.observation().optString("queueClass")));
+                if (client.isV2()) {
+                    bleV2 = true;
+                    framing = 0;
+                    sendFrame(SppNegotiation.startSessionRequest());
+                    SppV2Codec.Frame configuration = readFrame();
+                    var config = SppV2Codec.parseSessionConfig(configuration);
+                    if (config.opcode() != 2 || config.version() == null || config.version().length != 3
+                            || config.maxPacketSize() == null || config.maxPacketSize() < 128
+                            || config.txWindow() == null || config.txWindow() < 1) {
+                        throw new Failure("SESSION_CONFIGURATION_UNSUPPORTED");
+                    }
+                    peerPayloadLimit = config.maxPacketSize() - SppV2Codec.HEADER_LENGTH;
+                    SessionLog.line(context, "version framing=0 transport=GATT-V2 sdk="
+                            + safe(binding.observation().optString("versionName"))
+                            + " queue=" + safe(binding.observation().optString("queueClass")));
+                } else {
+                    framing = 2;
+                    peerPayloadLimit = 512;
+                    SessionLog.line(context, "version framing=2 transport=GATT sdk="
+                            + safe(binding.observation().optString("versionName"))
+                            + " queue=" + safe(binding.observation().optString("queueClass")));
+                }
             } else {
                 BluetoothSocket created = insecure
                         ? device.createInsecureRfcommSocketToServiceRecord(UUID.fromString(SERVICE))
@@ -710,16 +729,36 @@ public final class SppDiagnosticClient implements AutoCloseable {
 
     private SppV2Codec.Frame readFrame() throws Exception {
         while (pending.isEmpty()) {
-            int count = input.read(readBuffer);
-            if (count < 0) throw new EOFException();
-            if (count == 0) throw new Failure("EMPTY_SOCKET_READ");
-            pending.addAll(decoder.feed(readBuffer, 0, count));
+            if (bleV2) {
+                BleGattClient link = ble;
+                if (link == null) throw new Failure(closed ? "CANCELLED" : "BLE_DISCONNECTED");
+                try {
+                    byte[] chunk = link.takeV2(liveHold ? 30_000L : 15_000L);
+                    pending.addAll(decoder.feed(chunk, 0, chunk.length));
+                } catch (Failure failure) {
+                    if (timedOut) throw new Failure("DIAGNOSTIC_TIMEOUT");
+                    // BLE V2 has no socket read clock. Silence is normal in a live session;
+                    // only a dead link or a closed session may end the wait.
+                    if (!liveHold || closed || !"BLE_READ_TIMEOUT".equals(failure.code)) throw failure;
+                }
+            } else {
+                int count = input.read(readBuffer);
+                if (count < 0) throw new EOFException();
+                if (count == 0) throw new Failure("EMPTY_SOCKET_READ");
+                pending.addAll(decoder.feed(readBuffer, 0, count));
+            }
         }
         if (!liveHold && ++frameCount > 512) throw new Failure("UNEXPECTED_FRAME_VOLUME");
         return pending.removeFirst();
     }
 
     private void sendFrame(SppV2Codec.Frame frame) throws Exception {
+        if (bleV2) {
+            BleGattClient link = ble;
+            if (link == null) throw new Failure(closed ? "CANCELLED" : "BLE_DISCONNECTED");
+            link.writeV2(SppV2Codec.encode(frame));
+            return;
+        }
         synchronized (writeLock) {
             output.write(SppV2Codec.encode(frame));
             output.flush();
