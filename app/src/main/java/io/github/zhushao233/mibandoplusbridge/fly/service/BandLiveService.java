@@ -1933,6 +1933,10 @@ public final class BandLiveService extends Service {
                             main.post(() -> io.github.zhushao233.mibandoplusbridge.fly.notify.FindPhone
                                     .onBandCommand(BandLiveService.this, command));
                         }
+                        if (command.getType() == 2 && command.getSubtype() == 18) {
+                            main.post(() -> io.github.zhushao233.mibandoplusbridge.fly.notify.FindWatch
+                                    .onBandCommand(BandLiveService.this, command));
+                        }
                         if (command.getType() == 18) {
                             if (command.getSubtype() == 0) {
                                 io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(BandLiveService.this,

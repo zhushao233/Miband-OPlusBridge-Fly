@@ -37,6 +37,26 @@ public final class BandSystemCommandTest {
         assertEquals(1, stop.getSystem().getFindDevice());
     }
 
+    @Test public void findWatchAckZeroIsStart() {
+        var command = system(18, XiaomiProto.System.newBuilder().setFindDevice(0));
+        assertEquals(BandSystemCommand.FindWatch.START, BandSystemCommand.findWatchState(command));
+    }
+
+    @Test public void findWatchAckOneIsStop() {
+        var command = system(18, XiaomiProto.System.newBuilder().setFindDevice(1));
+        assertEquals(BandSystemCommand.FindWatch.STOP, BandSystemCommand.findWatchState(command));
+    }
+
+    @Test public void findWatchStateIgnoresFindPhoneSubtype() {
+        var command = system(17, XiaomiProto.System.newBuilder().setFindDevice(1));
+        assertNull(BandSystemCommand.findWatchState(command));
+    }
+
+    @Test public void findWatchStateIgnoresMissingSystem() {
+        var command = XiaomiProto.Command.newBuilder().setType(2).setSubtype(18).build();
+        assertNull(BandSystemCommand.findWatchState(command));
+    }
+
     private static XiaomiProto.Command system(int subtype, XiaomiProto.System.Builder system) {
         return XiaomiProto.Command.newBuilder().setType(2).setSubtype(subtype).setSystem(system).build();
     }

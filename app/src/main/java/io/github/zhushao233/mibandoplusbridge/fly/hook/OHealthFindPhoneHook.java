@@ -19,6 +19,7 @@ import io.github.zhushao233.mibandoplusbridge.fly.hook.xposed.XC_MethodHook;
 import io.github.zhushao233.mibandoplusbridge.fly.hook.xposed.XposedHelpers;
 import io.github.zhushao233.mibandoplusbridge.fly.integration.HostNotifyProvider;
 import io.github.zhushao233.mibandoplusbridge.fly.notify.FindPhone;
+import io.github.zhushao233.mibandoplusbridge.fly.notify.FindWatch;
 import java.util.ArrayList;
 
 /** Band find-phone uses OHealth's ring. The device-page find row rings this band. */
@@ -257,11 +258,19 @@ public final class OHealthFindPhoneHook {
     private static void installReceiver(Context context, ClassLoader loader) {
         Context app = context.getApplicationContext() == null ? context : context.getApplicationContext();
         IntentFilter filter = new IntentFilter(FindPhone.ACTION);
+        filter.addAction(FindWatch.ACTION_STATE);
         HookRuntime.receive(app, new BroadcastReceiver() {
             @Override public void onReceive(Context receiverContext, Intent intent) {
-                if (intent == null || !FindPhone.ACTION.equals(intent.getAction())) return;
-                if (intent.getBooleanExtra("start", false)) startRing(loader, receiverContext);
-                else stopRing(loader);
+                if (intent == null) return;
+                if (FindPhone.ACTION.equals(intent.getAction())) {
+                    if (intent.getBooleanExtra("start", false)) startRing(loader, receiverContext);
+                    else stopRing(loader);
+                    return;
+                }
+                if (FindWatch.ACTION_STATE.equals(intent.getAction())
+                        && !intent.getBooleanExtra(FindWatch.EXTRA_RINGING, true)) {
+                    stopFindWatch(receiverContext, "band", false);
+                }
             }
         }, filter, FindPhone.PERMISSION, null, Context.RECEIVER_EXPORTED);
     }
@@ -427,10 +436,14 @@ public final class OHealthFindPhoneHook {
     }
 
     static boolean stopFindWatch(Context context, String reason) {
+        return stopFindWatch(context, reason, true);
+    }
+
+    private static boolean stopFindWatch(Context context, String reason, boolean sendStop) {
         if (!findingWatch) return false;
         findingWatch = false;
         cancelFindWatchStop();
-        if (context != null) sendFindWatch(context, false);
+        if (sendStop && context != null) sendFindWatch(context, false);
         HookRuntime.log("FIND_WATCH stop reason=" + reason);
         notifyFindWatchState();
         return true;

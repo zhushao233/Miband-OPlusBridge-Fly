@@ -6,6 +6,7 @@ import nodomain.freeyourgadget.gadgetbridge.proto.xiaomi.XiaomiProto;
 /** Band system commands. Find-phone is type 2 subtype 17, not the find-watch ack on 18. */
 public final class BandSystemCommand {
     public enum FindPhone { START, STOP }
+    public enum FindWatch { START, STOP }
 
     private BandSystemCommand() {}
 
@@ -22,5 +23,14 @@ public final class BandSystemCommand {
         return XiaomiProto.Command.newBuilder().setType(2).setSubtype(18)
                 .setSystem(XiaomiProto.System.newBuilder().setFindDevice(start ? 0 : 1))
                 .build();
+    }
+
+    /** The band echoes find-watch starts and reports a band-side stop with findDevice 1. */
+    public static FindWatch findWatchState(XiaomiProto.Command command) {
+        if (command == null || command.getType() != 2 || command.getSubtype() != 18
+                || !command.hasSystem()) {
+            return null;
+        }
+        return command.getSystem().getFindDevice() == 0 ? FindWatch.START : FindWatch.STOP;
     }
 }

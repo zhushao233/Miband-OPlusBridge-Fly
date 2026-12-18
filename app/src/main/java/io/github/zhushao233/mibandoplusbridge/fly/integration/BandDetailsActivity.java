@@ -3,7 +3,10 @@ package io.github.zhushao233.mibandoplusbridge.fly.integration;
 
 import androidx.appcompat.app.AppCompatActivity;
 import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.database.ContentObserver;
 import android.database.Cursor;
 import android.os.Bundle;
@@ -31,6 +34,8 @@ import io.github.zhushao233.mibandoplusbridge.fly.data.BindingStore;
 import io.github.zhushao233.mibandoplusbridge.fly.data.HealthRecord;
 import io.github.zhushao233.mibandoplusbridge.fly.data.HealthRecordStore;
 import io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog;
+import io.github.zhushao233.mibandoplusbridge.fly.notify.FindPhone;
+import io.github.zhushao233.mibandoplusbridge.fly.notify.FindWatch;
 import io.github.zhushao233.mibandoplusbridge.fly.protocol.BandSystemCommand;
 import org.json.JSONObject;
 
@@ -76,6 +81,14 @@ public final class BandDetailsActivity extends AppCompatActivity {
     };
     private final ContentObserver observer = new ContentObserver(new Handler(Looper.getMainLooper())) {
         @Override public void onChange(boolean selfChange) { refresh(); }
+    };
+    private final BroadcastReceiver findWatchReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (intent == null || !FindWatch.ACTION_STATE.equals(intent.getAction())) return;
+            if (!intent.getBooleanExtra(FindWatch.EXTRA_RINGING, true) && findingWatch) {
+                stopFindWatch("band", false);
+            }
+        }
     };
 
     @Override public void onCreate(Bundle state) {
@@ -207,6 +220,8 @@ public final class BandDetailsActivity extends AppCompatActivity {
         getContentResolver().registerContentObserver(DeviceCardProvider.URI, false, observer);
         getContentResolver().registerContentObserver(HealthQueueProvider.RECORDS_URI, true, historyObserver);
         getContentResolver().registerContentObserver(HealthQueueProvider.STEP_REVIEWS_URI, false, stepReviewObserver);
+        registerReceiver(findWatchReceiver, new IntentFilter(FindWatch.ACTION_STATE),
+                FindPhone.PERMISSION, main, Context.RECEIVER_NOT_EXPORTED);
         refresh();
     }
 
@@ -303,6 +318,9 @@ public final class BandDetailsActivity extends AppCompatActivity {
         getContentResolver().unregisterContentObserver(observer);
         getContentResolver().unregisterContentObserver(historyObserver);
         if (stepReviews != null) getContentResolver().unregisterContentObserver(stepReviewObserver);
+        try {
+            unregisterReceiver(findWatchReceiver);
+        } catch (IllegalArgumentException ignored) { }
         reviewGeneration++;
         historyGeneration++;
         sleepFragmentGeneration++;
@@ -349,13 +367,17 @@ public final class BandDetailsActivity extends AppCompatActivity {
     }
 
     private void stopFindWatch(String reason) {
+        stopFindWatch(reason, true);
+    }
+
+    private void stopFindWatch(String reason, boolean sendStop) {
         findWatchGeneration++;
         findingWatch = false;
         if (findWatchStop != null) main.removeCallbacks(findWatchStop);
         findWatchStop = null;
         findWatchRow.setSummary("OPPO 健康入口缺失时，从这里直接触发。手环响铃 60 秒后自动停止。");
         SessionLog.line(this, "FIND_WATCH stop source=module reason=" + reason);
-        BandLiveService.sendSessionCommand(BandSystemCommand.findWatch(false));
+        if (sendStop) BandLiveService.sendSessionCommand(BandSystemCommand.findWatch(false));
     }
 
     private void scheduleFindWatchStop() {
