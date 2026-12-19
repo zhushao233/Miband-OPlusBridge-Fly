@@ -58,10 +58,7 @@ public final class MyDevicesHook {
         hookPlaceholderIcon(context, hostLoader);
         hookCardIcon(context, hostLoader);
         hookCardPicture(context, hostLoader);
-        hookDeviceCardList(context, hostLoader);
-        hookQuickCards(context, hostLoader);
         if (!"com.heytap.mydevices".equals(process)) return;
-        resetSpaceSession(context);
         Class<?> deviceApp = Class.forName("com.oplus.mydevices.domain.entities.config.DeviceApp", false, hostLoader);
         Class<?> deletion = Class.forName("com.oplus.mydevices.domain.entities.config.DelDeviceMethod", false, hostLoader);
         // Min app and OS versions stay 0. Build 17.4 filters on the installed versionCode and ColorOS version, so a pinned 36 drops the card on a newer OS.
@@ -188,39 +185,6 @@ public final class MyDevicesHook {
         rememberAgent(agentInstance);
     }
 
-    /** A new MyDevices generation has not re-added the bridge card yet; drop the old lease. */
-    private static void resetSpaceSession(Context context) {
-        Handler target = listHandler();
-        if (target == null) {
-            resetSpaceSessionNow(context);
-            return;
-        }
-        target.post(() -> resetSpaceSessionNow(context));
-    }
-
-    private static void resetSpaceSessionNow(Context context) {
-        boolean keepHealth = false;
-        try {
-            android.os.Bundle display = bandDisplay(context);
-            String health = display == null ? "" : cardId(text(display.getString("mac", "")));
-            keepHealth = !health.isEmpty() && Boolean.TRUE.equals(cardInSpaceDb(context, health));
-        } catch (Throwable ignored) {
-        }
-        try {
-            android.os.Bundle extras = new android.os.Bundle();
-            extras.putLong("sinceMs", android.os.Process.getStartElapsedRealtime());
-            extras.putBoolean("keepHealth", keepHealth);
-            android.os.Bundle result = context.getContentResolver().call(
-                    DeviceCardProvider.URI, "spaceSessionReset", null, extras);
-            boolean cleared = result != null && result.getBoolean("cleared");
-            HookRuntime.log("DEVICE_CARD_SESSION_RESET cleared=" + cleared);
-        } catch (Throwable failure) {
-            HookRuntime.log("DEVICE_CARD_SESSION_RESET_UNAVAILABLE "
-                    + failure.getClass().getSimpleName());
-        }
-        if (keepHealth) reportHealthSpace(context, true);
-    }
-
     private static void rememberAgent(Object instance) {
         if (instance == null) return;
         Runnable ensure = ensureObserverTick;
@@ -235,250 +199,6 @@ public final class MyDevicesHook {
             agentHandler = new Handler(HookRuntime.thread("band-device-agent").getLooper());
         }
         return agentHandler;
-    }
-
-    private static Handler listHandler;
-    private static String lastListState;
-
-    private static synchronized Handler listHandler() {
-        if (listHandler == null) {
-            listHandler = new Handler(HookRuntime.thread("band-device-list").getLooper());
-        }
-        return listHandler;
-    }
-
-    /** The rendered card list is the ground truth for whether Health already shows this band. */
-    private static void hookDeviceCardList(Context context, ClassLoader loader) {
-        Class<?> activity;
-        try {
-            activity = Class.forName(
-                    "com.oplus.mydevices.deviceui.devicecard.DeviceCardHomeActivity", false, loader);
-        } catch (Throwable missing) {
-            return;
-        }
-        Method setter = null;
-        for (Method method : activity.getDeclaredMethods()) {
-            if (!"s1".equals(method.getName())) continue;
-            Class<?>[] params = method.getParameterTypes();
-            if (params.length == 3 && params[0] == List.class
-                    && params[1] == boolean.class && params[2] == boolean.class) {
-                setter = method;
-                break;
-            }
-        }
-        if (setter == null) {
-            HookRuntime.log("DEVICE_CARD_LIST_HOOK_UNAVAILABLE");
-            return;
-        }
-        XposedBridge.hookMethod(setter, new XC_MethodHook() {
-            @Override protected void afterHookedMethod(MethodHookParam param) {
-                if (!(param.args[0] instanceof List<?> list)) return;
-                List<Object> copy = new ArrayList<>(list);
-                listHandler().post(() -> reportCardList(context, copy));
-            }
-        });
-        HookRuntime.log("DEVICE_CARD_LIST_HOOK s1");
-    }
-
-    private static void reportCardList(Context context, List<Object> items) {
-        String mac = "";
-        String name = "";
-        String modelId = "";
-        String deviceId = "";
-        try {
-            android.os.Bundle display = context.getContentResolver().call(
-                    DeviceCardProvider.URI, "bandDisplay", null, null);
-            if (display != null) {
-                mac = text(display.getString("mac", ""));
-                name = text(display.getString("name", ""));
-                modelId = text(display.getString("modelId", ""));
-                deviceId = text(display.getString("deviceId", ""));
-            }
-        } catch (Throwable failure) {
-            HookRuntime.log("DEVICE_CARD_LIST_DISPLAY_UNAVAILABLE "
-                    + failure.getClass().getSimpleName());
-            return;
-        }
-        if (mac.isEmpty()) return;
-        String healthId = cardId(mac);
-        String normalizedName = name.replace(" ", "");
-        boolean health = false;
-        boolean bridge = false;
-        String sample = "";
-        for (Object item : items) {
-            String id = stringMethod(item, "getId");
-            String pkg = stringMethod(item, "getPackageName");
-            String itemName = stringMethod(item, "getName");
-            String itemModel = stringMethod(item, "getModelId");
-            boolean ours = PACKAGE.equals(pkg)
-                    || (!deviceId.isEmpty() && deviceId.equals(id))
-                    || id.startsWith("miband11_");
-            boolean sameBand = healthId.equals(id)
-                    || (!modelId.isEmpty() && modelId.equals(itemModel))
-                    || (!normalizedName.isEmpty()
-                    && normalizedName.equals(itemName.replace(" ", "")));
-            if (ours) bridge = true;
-            else if (sameBand) health = true;
-            if (sample.isEmpty() && (ours || sameBand)) {
-                sample = "id=" + id + " pkg=" + pkg + " model=" + itemModel + " name=" + itemName;
-            }
-        }
-        String state = "health=" + health + " bridge=" + bridge + " size=" + items.size();
-        if (!state.equals(lastListState)) {
-            lastListState = state;
-            HookRuntime.log("DEVICE_CARD_LIST " + state
-                    + (sample.isEmpty() ? "" : " " + sample));
-        }
-        try {
-            android.os.Bundle extras = new android.os.Bundle();
-            extras.putBoolean("present", health);
-            context.getContentResolver().call(DeviceCardProvider.URI, "spaceHealthCard", null, extras);
-        } catch (Throwable failure) {
-            HookRuntime.log("DEVICE_CARD_LIST_REPORT_UNAVAILABLE "
-                    + failure.getClass().getSimpleName());
-        }
-    }
-
-    /**
-     * The control-center card provider renders each card through {@code call(method, cardId, ...)}.
-     * Its card id is the same id stored in {@code device_cards.db}, so this is the earliest signal
-     * that Health's own card is really on screen. Renew the defer lease from it instead of waiting
-     * for the device-space home page to be opened.
-     */
-    private static void hookQuickCards(Context context, ClassLoader loader) {
-        Class<?> provider;
-        Method target;
-        try {
-            provider = Class.forName(
-                    "com.oplus.mydevices.quickapp.provider.DeviceQuickAppCardWidgetProvider",
-                    false, loader);
-            target = provider.getDeclaredMethod("call", String.class, String.class,
-                    android.os.Bundle.class);
-        } catch (Throwable missing) {
-            HookRuntime.log("DEVICE_CARD_QUICK_HOOK_UNAVAILABLE");
-            return;
-        }
-        XposedBridge.hookMethod(target, new XC_MethodHook() {
-            @Override protected void afterHookedMethod(MethodHookParam param) {
-                if (param.args == null || param.args.length < 2) return;
-                String method = param.args[0] instanceof String text ? text : "";
-                String card = param.args[1] instanceof String text ? text : "";
-                if (card.isEmpty()) return;
-                android.os.Bundle display = bandDisplay(context);
-                if (display == null) return;
-                String health = cardId(text(display.getString("mac", "")));
-                if (health.isEmpty() || !health.equalsIgnoreCase(card)) return;
-                if ("com.oplus.mydevices.onCardDestroy".equals(method)) {
-                    reportHealthSpace(context, false);
-                } else if ("com.oplus.mydevices.onCardCreate".equals(method)
-                        || "com.oplus.mydevices.onCardShow".equals(method)
-                        || "com.oplus.mydevices.getCardData".equals(method)) {
-                    reportHealthSpace(context, true);
-                }
-            }
-        });
-        HookRuntime.log("DEVICE_CARD_QUICK_HOOK call");
-    }
-
-    private static volatile android.os.Bundle bandDisplayCache;
-    private static volatile long bandDisplayAtMs;
-    private static final long BAND_DISPLAY_TTL_MS = 30_000L;
-
-    private static android.os.Bundle bandDisplay(Context context) {
-        long now = android.os.SystemClock.elapsedRealtime();
-        android.os.Bundle cached = bandDisplayCache;
-        if (cached != null && now >= bandDisplayAtMs
-                && now - bandDisplayAtMs < BAND_DISPLAY_TTL_MS) {
-            return cached;
-        }
-        try {
-            android.os.Bundle display = context.getContentResolver().call(
-                    DeviceCardProvider.URI, "bandDisplay", null, null);
-            if (display != null) {
-                bandDisplayCache = display;
-                bandDisplayAtMs = now;
-                return display;
-            }
-        } catch (Throwable ignored) {
-        }
-        return cached;
-    }
-
-    private static volatile Boolean lastHealthSpace;
-    private static volatile long lastHealthSpaceAtMs;
-    private static volatile long lastHealthDbCheckMs;
-
-    private static void reportHealthSpace(Context context, boolean present) {
-        long now = android.os.SystemClock.elapsedRealtime();
-        Boolean before = lastHealthSpace;
-        if (before != null && before == present && now - lastHealthSpaceAtMs < 30_000L) return;
-        try {
-            android.os.Bundle extras = new android.os.Bundle();
-            extras.putBoolean("present", present);
-            context.getContentResolver().call(DeviceCardProvider.URI, "spaceHealthCard", null, extras);
-            lastHealthSpace = present;
-            lastHealthSpaceAtMs = now;
-            if (before == null || before != present) {
-                HookRuntime.log("DEVICE_CARD_HEALTH_SPACE present=" + present);
-            }
-        } catch (Throwable failure) {
-            HookRuntime.log("DEVICE_CARD_HEALTH_SPACE_UNAVAILABLE "
-                    + failure.getClass().getSimpleName());
-        }
-    }
-
-    /** Renews the defer lease from the card database so it does not expire between renders. */
-    private static void refreshHealthFromDb(Context context) {
-        long now = android.os.SystemClock.elapsedRealtime();
-        if (now - lastHealthDbCheckMs < 60_000L) return;
-        lastHealthDbCheckMs = now;
-        android.os.Bundle display = bandDisplay(context);
-        if (display == null) return;
-        String health = cardId(text(display.getString("mac", "")));
-        if (health.isEmpty()) return;
-        Boolean present = cardInSpaceDb(context, health);
-        if (present != null) reportHealthSpace(context, present);
-    }
-
-    private static Boolean cardInSpaceDb(Context context, String cardId) {
-        if (cardId == null || cardId.isEmpty()) return Boolean.FALSE;
-        java.io.File file = context.getDatabasePath("device_cards.db");
-        if (!file.isFile()) return Boolean.FALSE;
-        try (android.database.sqlite.SQLiteDatabase db =
-                     android.database.sqlite.SQLiteDatabase.openDatabase(file.getPath(), null,
-                             android.database.sqlite.SQLiteDatabase.OPEN_READONLY);
-             android.database.Cursor cursor = db.query("devices", new String[]{"device_id"},
-                     "device_id=?", new String[]{cardId}, null, null, null)) {
-            return cursor != null && cursor.moveToFirst();
-        } catch (Throwable failure) {
-            HookRuntime.log("DEVICE_CARD_DB_UNAVAILABLE " + failure.getClass().getSimpleName());
-            return null;
-        }
-    }
-
-    private static String stringMethod(Object target, String name) {
-        try {
-            Object value = XposedHelpers.callMethod(target, name);
-            return value == null ? "" : String.valueOf(value);
-        } catch (Throwable ignored) {
-            return "";
-        }
-    }
-
-    private static String text(String value) {
-        return value == null ? "" : value;
-    }
-
-    private static String cardId(String mac) {
-        try {
-            byte[] digest = java.security.MessageDigest.getInstance("MD5")
-                    .digest(mac.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            StringBuilder hex = new StringBuilder(digest.length * 2);
-            for (byte value : digest) hex.append(String.format(java.util.Locale.US, "%02x", value & 0xff));
-            return hex.toString();
-        } catch (java.security.NoSuchAlgorithmException missing) {
-            return "";
-        }
     }
 
     /** Device space reads this cache. The method is {@code j} on 16 and {@code f} on 17; the return type stayed. */
@@ -907,6 +627,9 @@ public final class MyDevicesHook {
     private static final long[] REFRESH_RETRY_DELAYS_MS = {
             2_000L, 4_000L, 8_000L, 15_000L, 15_000L, 15_000L, 15_000L, 15_000L
     };
+    private static final long[] WITHDRAW_RETRY_DELAYS_MS = {
+            700L, 1_500L, 3_000L, 5_000L, 8_000L, 12_000L, 15_000L, 20_000L
+    };
 
     static long refreshRetryDelayMs(int attempt) {
         if (attempt < 0 || attempt >= REFRESH_RETRY_DELAYS_MS.length) return -1L;
@@ -925,9 +648,11 @@ public final class MyDevicesHook {
         final Handler handler;
         final ContentObserver changes;
         final Runnable retryRefresh = this::refresh;
+        final Runnable withdrawRetry = this::retryWithdraw;
         Snapshot last;
         String withdrawn;
         int retryAttempt;
+        int withdrawAttempt;
 
         ObserverSession(Context context, Object observer, Method removed, Method added,
                         Method updated, HandlerThread thread) {
@@ -949,8 +674,6 @@ public final class MyDevicesHook {
 
         void refresh() {
             if (active != this) return;
-            // Renew the Health-card lease before deciding whether to publish the bridge row.
-            refreshHealthFromDb(context);
             try (Cursor cursor = context.getContentResolver().query(DeviceCardProvider.URI,
                     new String[]{"device_id", "device_data"}, null, null, null)) {
                 if (cursor == null) {
@@ -977,14 +700,20 @@ public final class MyDevicesHook {
                 if (before != null && (now == null || !before.id().equals(now.id()))
                         && !before.id().equals(withdrawn)) {
                     invalidatePictureCache();
-                    removed.invoke(observer, before.id(), false, PACKAGE);
                     withdrawn = before.id();
+                    withdrawAttempt = 0;
+                    sendRemoved(withdrawn);
                     HookRuntime.carry(CARRIED_CARD, null);
+                    scheduleWithdrawRetry();
                 }
                 if (now != null) {
+                    String restored = withdrawn;
                     withdrawn = null;
+                    withdrawAttempt = 0;
+                    handler.removeCallbacks(withdrawRetry);
                     HookRuntime.carry(CARRIED_CARD, now.id());
-                    if (before == null || !before.id().equals(now.id())) {
+                    boolean reappeared = restored != null && restored.equals(now.id());
+                    if (before == null || !before.id().equals(now.id()) || reappeared) {
                         invalidatePictureCache();
                         added.invoke(observer, now.id());
                     } else if (before.revision() != now.revision()) {
@@ -993,10 +722,49 @@ public final class MyDevicesHook {
                     }
                 }
                 last = now;
-            } catch (Exception unavailable) {
+            } catch (Throwable unavailable) {
                 HookRuntime.log("DEVICE_CARD_OBSERVER_UNAVAILABLE", unavailable);
                 scheduleRetry();
             }
+        }
+
+        private boolean sendRemoved(String id) {
+            if (active != this) return false;
+            try {
+                removed.invoke(observer, id, false, PACKAGE);
+                return true;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
+        private void scheduleWithdrawRetry() {
+            if (active != this || withdrawn == null) return;
+            if (withdrawAttempt >= WITHDRAW_RETRY_DELAYS_MS.length) return;
+            handler.removeCallbacks(withdrawRetry);
+            handler.postDelayed(withdrawRetry, WITHDRAW_RETRY_DELAYS_MS[withdrawAttempt]);
+        }
+
+        /**
+         * The host reloads its cached devices shortly after starting. A withdrawal delivered
+         * before that load finishes only touches an empty map, and the stored row comes back.
+         * Repeat until the host has caught up while the bridge row stays unpublished.
+         */
+        private void retryWithdraw() {
+            if (active != this || withdrawn == null) return;
+            try (Cursor cursor = context.getContentResolver().query(DeviceCardProvider.URI,
+                    new String[]{"device_id"}, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    handler.removeCallbacks(withdrawRetry);
+                    handler.post(this::refresh);
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
+            withdrawAttempt++;
+            sendRemoved(withdrawn);
+            if (withdrawAttempt >= WITHDRAW_RETRY_DELAYS_MS.length) return;
+            scheduleWithdrawRetry();
         }
 
         private void scheduleRetry() {
@@ -1018,7 +786,7 @@ public final class MyDevicesHook {
                 String id = display.getString("deviceId", "");
                 if (id == null || id.isBlank()) return null;
                 return new Snapshot(id, Long.MIN_VALUE);
-            } catch (RuntimeException unavailable) {
+            } catch (Throwable ignored) {
                 return null;
             }
         }

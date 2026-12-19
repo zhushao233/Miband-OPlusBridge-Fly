@@ -90,7 +90,6 @@ public final class OHealthDeviceHook {
             installEmptyCloudCleanup(loader);
             installDeviceImage(loader);
             observeSnapshots(loader, true);
-            resetSpaceSession();
             guardBandBond(loader);
         } else {
             attempt("OHEALTH_RECONNECT_HOOK_UNAVAILABLE", () -> hookRetryConnect(loader));
@@ -2146,9 +2145,6 @@ public final class OHealthDeviceHook {
                 if (param.args.length == 0 || !duplicateSpaceCard(param.args[0])) return;
                 Bundle shown = liveSnapshot();
                 if (shown != null) patchSdkDevice(param.args[0], shown);
-                // Health publishes the device-space card through this path. Re-check now so the
-                // bridge card steps aside as soon as the Health card actually lands.
-                scheduleSpaceCheck(loader, 0L);
             }
         };
         int hooked = 0;
@@ -2186,51 +2182,19 @@ public final class OHealthDeviceHook {
     }
 
     private static volatile Boolean yielded;
+    private static volatile Object spaceRepository;
     private static int pushedBattery = Integer.MIN_VALUE;
     private static boolean pushedConnected;
     private static String pushedImage = "";
 
-    private static final long YIELD_RENEW_MS = 60_000L;
-    /** Retry cadence while the row is present but the card still has not appeared. */
-    private static final long SPACE_STATE_RETRY_MS = 15_000L;
-    /** Health's provider may still be opening its database right after a restart. */
-    private static final long SPACE_LOOKUP_RETRY_MS = 5_000L;
-    private static long lastYieldWriteMs;
-    private static Runnable spaceCheckTick;
-    private static String lastSpaceState;
-
-    /** A new Health generation has not published its card yet; do not inherit the old suppression. */
-    private static void resetSpaceSession() {
-        Handler target = worker;
-        if (target == null) {
-            resetSpaceSessionNow();
-            return;
-        }
-        target.post(OHealthDeviceHook::resetSpaceSessionNow);
-    }
-
-    private static void resetSpaceSessionNow() {
-        Context context = hostContext;
-        if (context == null) return;
-        try {
-            Bundle extras = new Bundle();
-            extras.putLong("sinceMs", android.os.Process.getStartElapsedRealtime());
-            Bundle result = context.getContentResolver().call(
-                    DeviceCardProvider.URI, "spaceSessionReset", null, extras);
-            boolean cleared = result != null && result.getBoolean("cleared");
-            HookRuntime.log("DEVICE_SPACE_SESSION_RESET cleared=" + cleared);
-        } catch (Throwable failure) {
-            HookRuntime.log("DEVICE_SPACE_SESSION_RESET_UNAVAILABLE "
-                    + failure.getClass().getSimpleName());
-        }
-    }
+    /** A missing Health row must stay missing this long before the bridge card comes back. */
+    private static final long YIELD_SETTLE_MS = 30_000L;
+    private static long absentSinceMs;
 
     /**
-     * Hide the bridge card only when Health's own device-space card really exists.
-     * A database row is not proof: Health can keep the row after its card is gone, and on this
-     * device {@code queryDeviceById()} stays empty even while the row exists. The bridge card
-     * therefore stays visible by default and only steps aside for an actual SDK card; the
-     * device-space list hook provides the other positive signal.
+     * Hide the bridge card only while Health's own device-space row is still there.
+     * Only the main process decides. Health's other processes and a provider that is still
+     * starting see no row for a moment, and each of those used to bring the second card back.
      */
     private static void dropDuplicateSpaceCard(ClassLoader loader) {
         Bundle shown = snapshot;
@@ -2240,60 +2204,60 @@ public final class OHealthDeviceHook {
         String mac = shown.getString("mac", "");
         Boolean found = registered && !mac.isBlank() ? healthCardPresent(mac) : Boolean.FALSE;
         if (found == null) {
-            // The provider is still opening. Keep the previous decision and look again shortly.
-            if (registered && !mac.isBlank()) scheduleSpaceCheck(loader, SPACE_LOOKUP_RETRY_MS);
+            if (registered && !mac.isBlank()) scheduleSpaceRefresh(loader, 3_000L);
             return;
         }
-        Object sdkCard = null;
-        if (found) {
-            sdkCard = healthSpaceCard(loader, mac);
-            if (sdkCard != null) {
-                refreshHealthCard(loader, mac, shown, sdkCard);
-            }
+        boolean present = found;
+        boolean refreshed = true;
+        if (present) {
+            absentSinceMs = 0;
+            refreshed = refreshHealthCard(loader, mac, shown);
         } else {
             pushedBattery = Integer.MIN_VALUE;
+            if (registered) {
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (absentSinceMs == 0) absentSinceMs = now;
+                long waited = now - absentSinceMs;
+                if (waited < YIELD_SETTLE_MS) {
+                    Handler again = worker;
+                    if (again != null) again.postDelayed(() -> dropDuplicateSpaceCard(loader),
+                            YIELD_SETTLE_MS - waited + 500);
+                    return;
+                }
+            }
         }
-        boolean present = sdkCard != null;
-        traceSpaceState(present, found, sdkCard);
-        long now = android.os.SystemClock.elapsedRealtime();
-        boolean changed = yielded == null || yielded != present;
-        if (changed || (present && now - lastYieldWriteMs >= YIELD_RENEW_MS)) {
-            // While Health's row is listed, the bridge card steps aside so the band shows once.
-            // When that row goes away, the bridge card comes back and keeps the band in device space.
+        // While Health's row is listed, the bridge card steps aside so the band shows once.
+        // When that row goes away, the bridge card comes back and keeps the band in device space.
+        if (yielded == null || yielded != present) {
             yielded = present;
             try {
                 Bundle extras = new Bundle();
                 extras.putBoolean("yield", present);
                 hostContext.getContentResolver().call(DeviceCardProvider.URI, "spaceYield", null, extras);
-                lastYieldWriteMs = now;
-                if (changed) {
-                    HookRuntime.log(present ? "DEVICE_SPACE_YIELD" : "DEVICE_SPACE_RESTORE");
-                }
+                HookRuntime.log(present ? "DEVICE_SPACE_YIELD" : "DEVICE_SPACE_RESTORE");
             } catch (Throwable failure) {
                 HookRuntime.log("DEVICE_SPACE_YIELD_UNAVAILABLE "
                         + failure.getClass().getSimpleName());
             }
         }
-        if (!registered) return;
-        if (present) scheduleSpaceCheck(loader, YIELD_RENEW_MS);
-        else if (found) scheduleSpaceCheck(loader, SPACE_STATE_RETRY_MS);
-        else scheduleSpaceCheck(loader, YIELD_RENEW_MS);
+        if (present && !refreshed) {
+            scheduleSpaceRefresh(loader, 3_000L);
+        }
     }
 
-    private static void scheduleSpaceCheck(ClassLoader loader, long delayMs) {
-        Handler again = worker;
-        if (again == null) return;
-        if (spaceCheckTick == null) spaceCheckTick = () -> dropDuplicateSpaceCard(loader);
-        again.removeCallbacks(spaceCheckTick);
-        again.postDelayed(spaceCheckTick, delayMs);
-    }
+    private static Runnable spaceRefreshTick;
+    private static int spaceRefreshRetries;
 
-    private static void traceSpaceState(boolean yield, Boolean row, Object sdkCard) {
-        String state = "row=" + (row == null ? "?" : row)
-                + " sdk=" + (sdkCard == null ? 0 : 1) + " yield=" + yield;
-        if (state.equals(lastSpaceState)) return;
-        lastSpaceState = state;
-        HookRuntime.log("DEVICE_SPACE_STATE " + state);
+    private static void scheduleSpaceRefresh(ClassLoader loader, long delayMs) {
+        Handler target = worker;
+        if (target == null) return;
+        if (spaceRefreshRetries >= 20) return;
+        spaceRefreshRetries++;
+        if (spaceRefreshTick == null) {
+            spaceRefreshTick = () -> dropDuplicateSpaceCard(loader);
+        }
+        target.removeCallbacks(spaceRefreshTick);
+        target.postDelayed(spaceRefreshTick, delayMs);
     }
 
     /** True or false when Health's provider answered; null when it gave no cursor or failed. */
@@ -2321,40 +2285,68 @@ public final class OHealthDeviceHook {
         }
     }
 
-    private static Object healthSpaceCard(ClassLoader loader, String mac) {
-        try {
-            Class<?> managerType = XposedHelpers.findClass(
-                    "com.oplus.mydevices.sdk.DeviceInfoManager", loader);
-            Object manager = XposedHelpers.callStaticMethod(managerType, "getInstance");
-            if (manager == null) return null;
-            return XposedHelpers.callMethod(manager, "queryDeviceById", healthCardId(mac));
-        } catch (Throwable failure) {
-            HookRuntime.log("DEVICE_SPACE_SDK_LOOKUP_UNAVAILABLE "
-                    + failure.getClass().getSimpleName());
-            return null;
-        }
-    }
-
-    private static void refreshHealthCard(ClassLoader loader, String mac, Bundle shown, Object info) {
+    private static boolean refreshHealthCard(ClassLoader loader, String mac, Bundle shown) {
         boolean connected = shown.getBoolean("connected");
         int battery = shown.getInt("battery", -1);
         String image = shown.getString("imageUri", "");
         if (image == null) image = "";
-        if (pushedBattery == battery && pushedConnected == connected && image.equals(pushedImage)) return;
+        if (pushedBattery == battery && pushedConnected == connected && image.equals(pushedImage)) {
+            return true;
+        }
         try {
-            Class<?> managerType = XposedHelpers.findClass(
-                    "com.oplus.mydevices.sdk.DeviceInfoManager", loader);
-            Object manager = XposedHelpers.callStaticMethod(managerType, "getInstance");
-            if (info == null) return;
+            String keepId = healthCardId(mac);
+            if (keepId.isEmpty()) return false;
+            Object repository = spaceRepository(loader);
+            Object info = XposedHelpers.callMethod(repository, "queryDeviceById", keepId);
+            if (info == null) return false;
+            removeDuplicateHealthCards(repository, mac, keepId);
             patchSdkDevice(info, shown);
-            XposedHelpers.callMethod(manager, "update", info);
+            boolean updated = Boolean.TRUE.equals(XposedHelpers.callMethod(repository, "update", info));
+            if (!updated) return false;
             pushedBattery = battery;
             pushedConnected = connected;
             pushedImage = image;
+            spaceRefreshRetries = 0;
+            return true;
         } catch (Throwable failure) {
             HookRuntime.log("DEVICE_SPACE_REFRESH_UNAVAILABLE "
                     + failure.getClass().getSimpleName());
+            return false;
         }
+    }
+
+    /**
+     * Health's own process starts before DeviceInfoManager can see its provider, so its shared
+     * repository stays null there. Build the repository directly against the Health authority.
+     */
+    private static Object spaceRepository(ClassLoader loader) {
+        Object current = spaceRepository;
+        if (current != null) return current;
+        synchronized (OHealthDeviceHook.class) {
+            current = spaceRepository;
+            if (current != null) return current;
+            Class<?> repositoryType = XposedHelpers.findClass(
+                    "com.oplus.mydevices.sdk.DeviceRepository", loader);
+            Object created = XposedHelpers.newInstance(repositoryType,
+                    hostContext.getApplicationContext(), "com.heytap.health.WatchProvider");
+            spaceRepository = created;
+            return created;
+        }
+    }
+
+    private static void removeDuplicateHealthCards(Object repository, String mac, String keepId) {
+        try {
+            Object result = XposedHelpers.callMethod(repository, "queryDevices");
+            if (!(result instanceof Iterable<?> devices)) return;
+            for (Object device : devices) {
+                if (device == null) continue;
+                String id = String.valueOf(XposedHelpers.callMethod(device, "getDeviceId"));
+                String deviceMac = String.valueOf(XposedHelpers.callMethod(device, "getMacAddress"));
+                if (id.equals(keepId)) continue;
+                if (!io.github.zhushao233.mibandoplusbridge.fly.data.MacIds.same(mac, deviceMac)) continue;
+                XposedHelpers.callMethod(repository, "removeDevice", device);
+            }
+        } catch (Throwable ignored) { }
     }
 
     /** The device-space card id is the MD5 of the MAC text. The string is hashed as given, so the caller supplies uppercase colon form. */
@@ -2389,16 +2381,26 @@ public final class OHealthDeviceHook {
             ClassLoader loader = info.getClass().getClassLoader();
             Class<?> state = XposedHelpers.findClass("com.oplus.mydevices.sdk.device.ConnectState", loader);
             Object connect = XposedHelpers.getStaticObjectField(state, connected ? "CONNECTED" : "DISCONNECTED");
+            long now = System.currentTimeMillis();
             try {
-                XposedHelpers.callMethod(info, "setConnectState", connect);
+                XposedHelpers.callMethod(info, "setMConnectState", connect);
             } catch (Throwable ignored) { }
             try {
                 Class<?> connectionType = XposedHelpers.findClass(
                         "com.oplus.mydevices.sdk.device.Connection", loader);
-                long now = System.currentTimeMillis();
                 Object connection = XposedHelpers.newInstance(connectionType, connect,
                         connected ? now : 0L, connected ? 0L : now);
-                XposedHelpers.callMethod(info, "setConnection", connection);
+                try {
+                    XposedHelpers.callMethod(info, "setConnectionCompat", connection);
+                } catch (Throwable unsupported) {
+                    XposedHelpers.callMethod(info, "setConnection", connection);
+                }
+            } catch (Throwable ignored) { }
+            try {
+                XposedHelpers.callMethod(info, "setActive", connected);
+            } catch (Throwable ignored) { }
+            try {
+                XposedHelpers.callMethod(info, "setMConnectTime", connected ? now : 0L);
             } catch (Throwable ignored) { }
             String image = shown.getString("imageUri", "");
             if (image != null && !image.isEmpty()) {
