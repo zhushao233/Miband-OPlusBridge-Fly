@@ -688,14 +688,19 @@ public final class MainActivity extends AppCompatActivity {
         deviceSwitcher = CouiDeviceSwitcherDialog.show(
                 this,
                 "切换设备",
-                "选择后会重新读取本地绑定并重启连接。",
-                "添加设备",
+                "",
+                "＋ 添加设备",
                 true,
                 labels,
                 macs,
                 selectedIndex,
+                color(R.color.surface_container_low),
+                color(R.color.on_surface),
+                color(R.color.on_surface_variant),
+                color(R.color.outline),
+                color(R.color.outline_variant),
                 color(R.color.accent),
-                UiStyle.contourGlow(this),
+                color(R.color.accent_soft),
                 index -> {
                     dismissDeviceSwitcher();
                     if (index == selectedIndex) {
@@ -3268,8 +3273,13 @@ public final class MainActivity extends AppCompatActivity {
                 labels,
                 macs,
                 -1,
+                color(R.color.surface_container_low),
+                color(R.color.on_surface),
+                color(R.color.on_surface_variant),
+                color(R.color.outline),
+                color(R.color.outline_variant),
                 color(R.color.accent),
-                UiStyle.contourGlow(this),
+                color(R.color.accent_soft),
                 index -> {
                     dismissDevicePicker();
                     switchDevice(addresses[index]);
