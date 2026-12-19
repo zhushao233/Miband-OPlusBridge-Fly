@@ -44,6 +44,7 @@ public final class BandDetailsActivity extends AppCompatActivity {
     private static final String OHEALTH = "com.heytap.health";
     private static final String KERNELSU = "me.weishu.kernelsu";
     private static final String DEVICE_SPACE = "com.heytap.mydevices";
+    private static final String DEVICE_SPACE_UI = "com.android.systemui";
     private TextView name;
     private TextView connection;
     private TextView battery;
@@ -92,13 +93,20 @@ public final class BandDetailsActivity extends AppCompatActivity {
     };
 
     @Override public void onCreate(Bundle state) {
+        boolean panelIntent = panelRequest(getIntent());
+        if (!panelIntent) setTheme(io.github.zhushao233.mibandoplusbridge.fly.R.style.Theme_OplusBand);
+        super.onCreate(state);
         String launchedFrom = getLaunchedFromPackage();
         String calling = getCallingPackage();
         boolean internalEntry = isInternalEntry(getIntent(), getPackageName());
-        boolean verifiedHost = DEVICE_SPACE.equals(resolvedCaller(launchedFrom, calling));
-        if (!launchAllowed(launchedFrom, calling, getPackageName(), internalEntry)) {
+        String caller = resolvedCaller(launchedFrom, calling);
+        boolean verifiedHost = DEVICE_SPACE.equals(caller) || DEVICE_SPACE_UI.equals(caller);
+        boolean allowed = launchAllowed(launchedFrom, calling, getPackageName(), internalEntry)
+                || panelLaunchFallback(panelIntent, launchedFrom, calling);
+        if (!allowed) {
             io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
-                    "BAND_DETAILS_CALLER_REJECTED");
+                    "BAND_DETAILS_CALLER_REJECTED launched=" + launchedFrom
+                            + " calling=" + calling + " internal=" + internalEntry);
             finish();
             return;
         }
@@ -119,8 +127,6 @@ public final class BandDetailsActivity extends AppCompatActivity {
                 && boundId != null && !boundId.isBlank()) {
             getIntent().putExtra("device_id", boundId);
         }
-        if (!panelRequest(getIntent())) setTheme(io.github.zhushao233.mibandoplusbridge.fly.R.style.Theme_OplusBand);
-        super.onCreate(state);
         if (openNativePanelIfRequested()) return;
         screen = BridgeScreen.attach(this, "设备详情", true);
         LinearLayout statusCard = screen.card();
@@ -627,7 +633,8 @@ public final class BandDetailsActivity extends AppCompatActivity {
     static boolean callerAllowed(String launchedFrom, String callingPackage, String selfPackage) {
         String caller = resolvedCaller(launchedFrom, callingPackage);
         return selfPackage != null && caller != null
-                && (selfPackage.equals(caller) || DEVICE_SPACE.equals(caller));
+                && (selfPackage.equals(caller) || DEVICE_SPACE.equals(caller)
+                || DEVICE_SPACE_UI.equals(caller));
     }
 
     static String resolvedCaller(String launchedFrom, String callingPackage) {
@@ -639,6 +646,16 @@ public final class BandDetailsActivity extends AppCompatActivity {
         String caller = resolvedCaller(launchedFrom, callingPackage);
         if (caller == null || caller.isBlank()) return internalEntry;
         return callerAllowed(launchedFrom, callingPackage, selfPackage);
+    }
+
+    /**
+     * ColorOS control center starts the panel intent from the systemui plugin in a new task.
+     * On this build both caller getters return null inside the activity, so panel intents stay
+     * gated by the bound device id check instead.
+     */
+    static boolean panelLaunchFallback(boolean panelIntent, String launchedFrom,
+            String callingPackage) {
+        return panelIntent && launchedFrom == null && callingPackage == null;
     }
 
     static boolean deviceIdAllowed(String requestedId, String boundId, boolean internalEntry,

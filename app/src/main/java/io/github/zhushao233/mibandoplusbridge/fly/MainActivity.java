@@ -29,6 +29,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -134,6 +135,7 @@ public final class MainActivity extends AppCompatActivity {
     private TextView connectionStatus;
     private TextView connectionArrow;
     private TextView deviceSub;
+    private ImageView heroStatusIcon;
     private TextView batteryValue;
     private TextView lastSyncValue;
     private TextView unboundTitle;
@@ -531,12 +533,20 @@ public final class MainActivity extends AppCompatActivity {
         deviceSub = text(13, R.color.on_surface_variant, false);
         copy.addView(deviceSub, textParams(0, 0, 0, 0));
 
-        ImageView art = new ImageView(this);
-        art.setImageResource(R.drawable.ic_band_hero);
-        art.setContentDescription(null);
+        FrameLayout artStack = new FrameLayout(this);
         LinearLayout.LayoutParams artParams = new LinearLayout.LayoutParams(dp(82), dp(100));
         artParams.leftMargin = dp(8);
-        top.addView(art, artParams);
+        top.addView(artStack, artParams);
+
+        ImageView artBackground = new ImageView(this);
+        artBackground.setImageResource(R.drawable.ic_band_hero);
+        artBackground.setContentDescription(null);
+        artStack.addView(artBackground, new FrameLayout.LayoutParams(-1, -1));
+
+        heroStatusIcon = new ImageView(this);
+        heroStatusIcon.setImageResource(R.drawable.ic_band_hero_waiting);
+        heroStatusIcon.setContentDescription(null);
+        artStack.addView(heroStatusIcon, new FrameLayout.LayoutParams(-1, -1));
 
         LinearLayout meta = new LinearLayout(this);
         meta.setOrientation(LinearLayout.HORIZONTAL);
@@ -791,25 +801,15 @@ public final class MainActivity extends AppCompatActivity {
         refreshNotices();
         refreshPermissionRows();
         refreshSettingsRows();
-        if (!isUnlocked()) {
-            deviceName.setText("小米手环");
-            connectionStatus.setText("● 解锁后显示");
-            connectionStatus.setTextColor(color(R.color.on_surface_variant));
-            setOptional(deviceSub, "解锁手机后显示手环信息。");
-            setOptional(batteryValue, "—");
-            setOptional(lastSyncValue, "—");
-            unboundTitle.setText("还没有绑定手环");
-            unboundSub.setText("解锁手机后读取本机绑定信息，已有数据都在。");
-            return;
-        }
 
         var state = LocalPrefs.open(this, "band-state");
         boolean registered = new BandStateRepository(this).isRegistered();
+        boolean connected = false;
         if (registered) {
             deviceName.setText(safeIdentity(
                     BandCatalog.displayName(state.getString("modelId", ""), state.getString("name", "")),
                     "已登记手环"));
-            boolean connected = state.getBoolean("connected", false);
+            connected = state.getBoolean("connected", false);
             connectionStatus.setText(connected ? "● 已连接" : "● 等待连接");
             connectionStatus.setTextColor(color(connected ? R.color.accent : R.color.on_surface_variant));
             String firmware = firmware(state);
@@ -818,6 +818,7 @@ public final class MainActivity extends AppCompatActivity {
             batteryValue.setText(battery >= 0 && battery <= 100 ? battery + "%" : "—");
             lastSyncValue.setText(syncLabel(state.getLong("lastSyncAtMs", 0)));
         }
+        updateHeroStatus(connected);
 
         boolean hasBinding = false;
         try {
@@ -828,6 +829,13 @@ public final class MainActivity extends AppCompatActivity {
                 ? "添加到健康后即可连接手环。继续完成首次设置。"
                 : "从小米运动健康的本地数据库导入绑定。密钥和健康历史只保存在本机。");
         unboundCta.setText(hasBinding ? "继续首次设置  ›" : "开始首次设置  ›");
+    }
+
+    private void updateHeroStatus(boolean connected) {
+        if (heroStatusIcon == null) return;
+        heroStatusIcon.setImageResource(connected
+                ? R.drawable.ic_band_hero_check
+                : R.drawable.ic_band_hero_waiting);
     }
 
     private static String firmware(LocalPrefs state) {

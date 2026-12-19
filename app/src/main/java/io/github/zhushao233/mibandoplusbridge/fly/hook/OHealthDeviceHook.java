@@ -445,11 +445,12 @@ public final class OHealthDeviceHook {
         attempt("OHEALTH_DEVICE_IMAGE_RENDER_UNAVAILABLE", () -> hookWatchRender(loader));
     }
 
-    /** 6.11.7 hands the page a {@code jz.a0}: {@code a} 3D flag, {@code b} 2D url, {@code d} 3D file. */
+    /** 6.11.7+ hands the page a {@code jz.a0}: {@code a} 3D flag, {@code b} 2D url, {@code d} 3D file. */
     private static void hookPageImage(ClassLoader loader) throws Exception {
         Class<?> model = XposedHelpers.findClass(
                 "com.heytap.health.linkage.ui.DeviceDetailsViewModel", loader);
         Class<?> bean = XposedHelpers.findClass("jz.a0", loader);
+        int hooked = 0;
         for (Method method : model.getDeclaredMethods()) {
             Class<?>[] params = method.getParameterTypes();
             if (params.length != 1 || params[0] != bean) continue;
@@ -467,14 +468,24 @@ public final class OHealthDeviceHook {
                             threeD.setAccessible(true);
                             threeD.setBoolean(param.args[0], false);
                         } catch (Throwable ignored) { }
+                        try {
+                            java.lang.reflect.Field file = param.args[0].getClass().getDeclaredField("d");
+                            file.setAccessible(true);
+                            file.set(param.args[0], "");
+                        } catch (Throwable ignored) { }
+                        try {
+                            java.lang.reflect.Field md5 = param.args[0].getClass().getDeclaredField("e");
+                            md5.setAccessible(true);
+                            md5.set(param.args[0], "");
+                        } catch (Throwable ignored) { }
                         HookRuntime.log("OHEALTH_DEVICE_IMAGE_PAGE");
                     } catch (Throwable ignored) { }
                 }
             });
             HookRuntime.log("OHEALTH_DEVICE_IMAGE_PAGE_INSTALLED " + method.getName());
-            return;
+            hooked++;
         }
-        throw new NoSuchMethodException("PAGE_IMAGE");
+        if (hooked == 0) throw new NoSuchMethodException("PAGE_IMAGE");
     }
 
     /** 6.11.7 binds the render through m(mac, model) and lays it out through f(boolean). */

@@ -53,6 +53,7 @@ public final class MyDevicesHook {
             return;
         }
         hookDetailJump(context);
+        hookCardClick(context, hostLoader);
         hookIconPackage(hostLoader);
         hookPlaceholderIcon(context, hostLoader);
         hookCardIcon(context, hostLoader);
@@ -591,6 +592,55 @@ public final class MyDevicesHook {
                 }
             }
         });
+    }
+
+    /**
+     * Control-center and device-space card taps end in {@code QuickAppCardAction.A(deviceId)}. The bridge
+     * has no CardCapabilityProvider, so the stock path aborts before starting the detail intent.
+     */
+    private static void hookCardClick(Context context, ClassLoader loader) {
+        Class<?> action;
+        try {
+            action = Class.forName(
+                    "com.oplus.mydevices.quickapp.action.QuickAppCardAction", false, loader);
+        } catch (Throwable missing) {
+            HookRuntime.log("DETAIL_CARD_CLICK_HOOK_UNAVAILABLE");
+            return;
+        }
+        Method target = null;
+        for (Method method : action.getDeclaredMethods()) {
+            if (method.getReturnType() != android.os.Bundle.class) continue;
+            Class<?>[] params = method.getParameterTypes();
+            if (params.length == 1 && params[0] == String.class) {
+                target = method;
+                break;
+            }
+        }
+        if (target == null) {
+            HookRuntime.log("DETAIL_CARD_CLICK_HOOK_UNAVAILABLE");
+            return;
+        }
+        XposedBridge.hookMethod(target, new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                if (param.args == null || param.args.length == 0) return;
+                if (!(param.args[0] instanceof String deviceId)
+                        || !NativePanel.bandDevice(deviceId)) return;
+                try {
+                    Intent intent = new Intent(NativePanel.PANEL);
+                    intent.addCategory(Intent.CATEGORY_DEFAULT);
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    intent.putExtra("device_id", deviceId);
+                    if (!NativePanel.redirect(context, intent)) return;
+                    context.startActivity(intent);
+                    param.setResult(new android.os.Bundle());
+                    HookRuntime.log("DETAIL_JUMP_NATIVE");
+                } catch (Throwable failure) {
+                    HookRuntime.log("DETAIL_JUMP_UNAVAILABLE "
+                            + failure.getClass().getSimpleName());
+                }
+            }
+        });
+        HookRuntime.log("DETAIL_CARD_CLICK_HOOK " + target.getName());
     }
 
     /**

@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.database.Cursor;
+import android.os.Bundle;
 import java.util.regex.Pattern;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -67,6 +68,16 @@ public final class NativePanel {
             } catch (RuntimeException | JSONException ignored) {
                 if (mac == null) mac = "";
             }
+        }
+        if (mac == null || mac.isBlank() || name == null || name.isBlank()) {
+            try {
+                Bundle display = context.getContentResolver().call(
+                        DeviceCardProvider.URI, "bandDisplay", null, null);
+                if (display != null) {
+                    if (mac == null || mac.isBlank()) mac = display.getString("mac", "");
+                    if (name == null || name.isBlank()) name = display.getString("name", "");
+                }
+            } catch (RuntimeException ignored) { }
         }
         if (mac == null || mac.isBlank()) return false;
         intent.setComponent(panel);
