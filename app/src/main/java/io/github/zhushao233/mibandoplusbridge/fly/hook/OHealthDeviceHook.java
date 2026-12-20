@@ -11,6 +11,7 @@ import android.os.Looper;
 import android.os.Bundle;
 import android.service.notification.StatusBarNotification;
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import io.github.zhushao233.mibandoplusbridge.fly.hook.xposed.XC_MethodHook;
@@ -31,6 +32,7 @@ public final class OHealthDeviceHook {
     private static final String CONTROLLER = "com.heytap.health.device.tab.controller.DeviceTabAdapterController";
     private static final String INFO = "com.heytap.health.devicemanager.processor.bean.UserDeviceInfo";
     private static final String WEARABLE = "com.heytap.health.device.tab.bean.WearableDevice";
+    private static final String[] ROW_CANDIDATES = { WEARABLE, "dr.c", "sn.a", "sn.c" };
     private static final String CONSTANTS = "com.heytap.health.device_manager_base.DeviceConstants";
     /** OPPO Band model and device type, the pair 6.9.x read from the host device table. */
     private static final String BAND_MODEL_FALLBACK = "OB19B1";
@@ -1146,9 +1148,33 @@ public final class OHealthDeviceHook {
     }
 
     private static Object newRow(ClassLoader loader, Object info) throws Exception {
-        Class<?> row = firstClass(loader, WEARABLE, "sn.c", "dr.c");
+        Class<?> infoType = info == null ? XposedHelpers.findClass(INFO, loader) : info.getClass();
+        Class<?>[] candidates = new Class<?>[ROW_CANDIDATES.length];
+        for (int i = 0; i < ROW_CANDIDATES.length; i++) {
+            try {
+                candidates[i] = XposedHelpers.findClass(ROW_CANDIDATES[i], loader);
+            } catch (Throwable missing) { }
+        }
+        Class<?> row = rowType(infoType, candidates);
         if (row == null) throw new ClassNotFoundException("DeviceRow");
         return XposedHelpers.newInstance(row, info);
+    }
+
+    static Class<?> rowType(Class<?> info, Class<?>... candidates) {
+        if (info == null) return null;
+        Class<?> fallback = null;
+        for (Class<?> candidate : candidates) {
+            if (candidate == null) continue;
+            for (Constructor<?> constructor : candidate.getDeclaredConstructors()) {
+                Class<?>[] params = constructor.getParameterTypes();
+                if (params.length != 1) continue;
+                if (params[0] == info) return candidate;
+                if (params[0] != Object.class && params[0].isAssignableFrom(info)) {
+                    fallback = candidate;
+                }
+            }
+        }
+        return fallback;
     }
 
     /** The band model the host recognises; built from host constants on 6.9.x and available in 6.11.7 too. */
@@ -1780,15 +1806,21 @@ public final class OHealthDeviceHook {
             java.lang.reflect.Field api = hey.getField("managerApi");
             Object apiInstance = api.get(null);
             Class<?> apiClass = apiInstance != null ? apiInstance.getClass() : api.getType();
+            Class<?> deviceInfoClass = firstClass(loader, INFO);
             XC_MethodHook byMac = new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     Object info = bandDevice(loader, param.args.length == 0 ? null : param.args[0]);
-                    if (info != null) param.setResult(info);
+                    Class<?> returnType = hookedReturnType(param);
+                    if (info != null && returnType != null && returnType.isInstance(info)) {
+                        param.setResult(info);
+                    }
                 }
             };
-            XposedBridge.hookAllMethods(apiClass, "getBoundDeviceInfoByMac", byMac);
-            XposedBridge.hookAllMethods(apiClass, "getBoundDeviceInfos", new XC_MethodHook() {
+            hookMethodsReturning(apiClass, "getBoundDeviceInfoByMac", deviceInfoClass, byMac);
+            hookMethodsReturning(apiClass, "getBoundDeviceInfos", ArrayList.class, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
+                    Class<?> returnType = hookedReturnType(param);
+                    if (returnType == null) return;
                     Bundle shown = liveSnapshot();
                     if (shown == null) return;
                     Object info = bandDevice(loader, shown.getString("mac"));
@@ -1799,11 +1831,13 @@ public final class OHealthDeviceHook {
                         for (Object item : current) if (!matches(item, shown)) combined.add(item);
                     }
                     combined.add(info);
-                    param.setResult(combined);
+                    if (returnType.isInstance(combined)) param.setResult(combined);
                 }
             });
             XC_MethodHook activeMacHook = new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
+                    Class<?> returnType = hookedReturnType(param);
+                    if (returnType == null || !returnType.isAssignableFrom(String.class)) return;
                     Object result = param.getResult();
                     if (result != null && !String.valueOf(result).isBlank()
                             && !"null".equals(String.valueOf(result))) return;
@@ -1817,39 +1851,43 @@ public final class OHealthDeviceHook {
                     HookRuntime.log("OHEALTH_ACTIVE_MAC filled");
                 }
             };
-            XposedBridge.hookAllMethods(apiClass, "getCurrActiveMacByRole", activeMacHook);
-            Class<?> roleType = firstClass(loader, "nt.a");
-            if (roleType != null && hasMethod(apiClass, "u", roleType)) {
-                XposedHelpers.findAndHookMethod(apiClass, "u", roleType, activeMacHook);
-                if (hasMethod(apiClass, "r", roleType)) {
-                    XposedHelpers.findAndHookMethod(apiClass, "r", roleType, new XC_MethodHook() {
-                        @Override protected void afterHookedMethod(MethodHookParam param) {
-                            if (param.getResult() != null) return;
-                            Bundle shown = liveSnapshot();
-                            Object info = shown == null ? null : bandDevice(loader, shown.getString("mac"));
-                            if (info != null) param.setResult(info);
-                        }
-                    });
-                }
-            }
-            XposedBridge.hookAllMethods(apiClass, "getCurrActiveMac", activeMacHook);
-            XposedBridge.hookAllMethods(apiClass, "getCurrentConnectId", activeMacHook);
-            if (hasMethod(apiClass, "h")) {
-                XposedBridge.hookAllMethods(apiClass, "h", activeMacHook);
-            }
             XC_MethodHook activeInfoHook = new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
+                    Class<?> returnType = hookedReturnType(param);
+                    if (returnType == null) return;
                     if (param.getResult() != null) return;
                     Bundle shown = liveSnapshot();
                     Object info = shown == null ? null : bandDevice(loader, shown.getString("mac"));
-                    if (info != null) param.setResult(info);
+                    if (info != null && returnType.isInstance(info)) {
+                        param.setResult(info);
+                    }
                 }
             };
-            if (hasMethod(apiClass, "g")) {
-                XposedBridge.hookAllMethods(apiClass, "g", activeInfoHook);
+            int macHooks = hookMethodsReturning(
+                    apiClass, "getCurrActiveMacByRole", String.class, activeMacHook);
+            int infoHooks = 0;
+            Class<?> roleType = firstClass(loader, "nt.a");
+            if (roleType != null) {
+                Method activeByRole = matchMethod(apiClass, new Class<?>[]{roleType}, String.class);
+                if (activeByRole != null) {
+                    XposedBridge.hookMethod(activeByRole, activeMacHook);
+                    macHooks++;
+                }
+                if (deviceInfoClass != null) {
+                    Method infoByRole = matchMethod(apiClass, new Class<?>[]{roleType}, deviceInfoClass);
+                    if (infoByRole != null) {
+                        XposedBridge.hookMethod(infoByRole, activeInfoHook);
+                        infoHooks++;
+                    }
+                }
             }
-            if (hasMethod(apiClass, "B")) {
-                XposedBridge.hookAllMethods(apiClass, "B", activeInfoHook);
+            macHooks += hookMethodsReturning(apiClass, "getCurrActiveMac", String.class, activeMacHook);
+            macHooks += hookMethodsReturning(apiClass, "getCurrentConnectId", String.class, activeMacHook);
+            macHooks += hookMethodsReturning(apiClass, "h", String.class, activeMacHook);
+            if (deviceInfoClass != null) {
+                infoHooks += hookMethodsReturning(apiClass, "h", deviceInfoClass, activeInfoHook);
+                infoHooks += hookMethodsReturning(apiClass, "g", deviceInfoClass, activeInfoHook);
+                infoHooks += hookMethodsReturning(apiClass, "B", deviceInfoClass, activeInfoHook);
             }
             java.lang.reflect.Field business = hey.getField("businessApi");
             Object bizInstance = business.get(null);
@@ -1888,7 +1926,8 @@ public final class OHealthDeviceHook {
                     }
                 });
             }
-            HookRuntime.log("OHEALTH_DM_EXTRAS_INSTALLED class=" + hey.getSimpleName());
+            HookRuntime.log("OHEALTH_DM_EXTRAS_INSTALLED class=" + hey.getSimpleName()
+                    + " api=" + apiClass.getSimpleName() + " mac=" + macHooks + " info=" + infoHooks);
         } catch (Throwable failure) {
             HookRuntime.log("OHEALTH_BOUND_INFO_UNAVAILABLE "
                     + failure.getClass().getSimpleName());
@@ -2982,6 +3021,27 @@ public final class OHealthDeviceHook {
             if (java.util.Arrays.equals(method.getParameterTypes(), params)) return true;
         }
         return false;
+    }
+
+    private static Class<?> hookedReturnType(XC_MethodHook.MethodHookParam param) {
+        return param.method instanceof Method ? ((Method) param.method).getReturnType() : null;
+    }
+
+    private static int hookMethodsReturning(
+            Class<?> owner, String name, Class<?> valueType, XC_MethodHook hook) {
+        int hooked = 0;
+        for (Method method : owner.getDeclaredMethods()) {
+            if (!method.getName().equals(name)) continue;
+            if (valueType != null && !method.getReturnType().isAssignableFrom(valueType)) continue;
+            try {
+                XposedBridge.hookMethod(method, hook);
+                hooked++;
+            } catch (Throwable failure) {
+                HookRuntime.log("OHEALTH_METHOD_HOOK_UNAVAILABLE " + name + " "
+                        + failure.getClass().getSimpleName());
+            }
+        }
+        return hooked;
     }
 
     private static final java.util.concurrent.ConcurrentHashMap<String, Integer> HOST_NOTIFICATIONS =

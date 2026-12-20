@@ -432,19 +432,30 @@ public final class OHealthHealthImportHook {
             return;
         }
         try {
-            String ssoid = accountBridge.readSsoid();
             String stored = accountBridge.readStoredSsoid();
-            int acState = accountBridge.readAcState(context);
-            boolean acLogin = OHealthAccountBridge.acLogin(acState);
             boolean login = accountBridge.storedLogin();
-            boolean usableSsoid = usableAccount(ssoid);
             boolean usableStored = usableAccount(stored);
+            int acState = accountBridge.readAcState(context);
+            boolean tourist = accountBridge.touristMode();
+            if (shouldExitTouristMode(tourist, login, usableStored, acState)) {
+                if (accountBridge.clearTouristMode()) {
+                    tourist = accountBridge.touristMode();
+                    HookRuntime.log("OHEALTH_ACCOUNT_TOURIST_EXITED");
+                    OHealthDeviceHook.traceLine(context, "OHEALTH_ACCOUNT_TOURIST_EXITED");
+                } else {
+                    HookRuntime.log("OHEALTH_ACCOUNT_TOURIST_EXIT_UNAVAILABLE");
+                }
+            }
+            String ssoid = accountBridge.readSsoid();
+            boolean acLogin = OHealthAccountBridge.acLogin(acState);
+            boolean usableSsoid = usableAccount(ssoid);
             String check = "OHEALTH_ACCOUNT_RESTORE_CHECK modern=true"
                     + " acLogin=" + acLogin
                     + " acState=" + acState
                     + " storedLogin=" + login
                     + " account=" + (usableSsoid ? "present" : "absent")
                     + " stored=" + (usableStored ? "present" : "absent")
+                    + " tourist=" + tourist
                     + " source=" + accountBridge.lastReason();
             HookRuntime.log(check);
             OHealthDeviceHook.traceLine(context, check);
@@ -466,6 +477,11 @@ public final class OHealthHealthImportHook {
                     + failure.getClass().getName() + " " + String.valueOf(failure.getMessage()),
                     failure);
         }
+    }
+
+    static boolean shouldExitTouristMode(boolean tourist, boolean storedLogin,
+            boolean usableStored, int acState) {
+        return tourist && storedLogin && usableStored && acState != 2;
     }
 
     /**

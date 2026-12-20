@@ -2,10 +2,12 @@
 package io.github.zhushao233.mibandoplusbridge.fly.hook;
 
 import android.content.Context;
-import android.os.Bundle;
 import android.content.pm.ApplicationInfo;
-import android.content.pm.PackageManager;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import io.github.zhushao233.mibandoplusbridge.fly.BuildConfig;
@@ -16,9 +18,8 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.ArrayList;
-import java.util.HexFormat;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -28,14 +29,22 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** One host map per installed host version, built off the Health main thread. */
+/** One content-addressed host map, built off the Health main thread. */
 public final class HostMap {
     public static final String HEALTH_PACKAGE = "com.heytap.health";
     public interface Listener {
         void finished(boolean ok, File json, String error);
     }
 
-    private static final int SCHEMA = 5;
+    static final int SCHEMA = 6;
+    static final String SCANNER_VERSION = "dexkit-2.3.1";
+    static final String RULES_VERSION = "anchors-7";
+    static final String SCANNER_DEXKIT = "dexkit";
+    static final String SCANNER_LEGACY = "legacy";
+    static final String SCANNER_PENDING = "pending";
+    private static final String CACHE_NAMESPACE =
+            SCHEMA + "|" + SCANNER_VERSION + "|" + RULES_VERSION;
+    private static final String RECEIPT_FILE = "receipt.json";
     private static final Set<String> WRITE_ROLES = Set.of(
             HostAnchorResolver.HEALTH_IMPORT,
             HostAnchorResolver.SLEEP_DELETE,
@@ -47,6 +56,11 @@ public final class HostMap {
     private static volatile String lastJsonPath;
     private static volatile long lastScanAtMs;
     private static volatile String lastError = "";
+    private static volatile String status = "scanning";
+    private static volatile String scanner = SCANNER_PENDING;
+    private static volatile String loaderMode = "";
+    private static volatile String abi = "";
+    private static volatile String cacheState = "miss";
 
     private HostMap() {}
 
@@ -62,29 +76,60 @@ public final class HostMap {
         return lastError;
     }
 
+    public static String status() {
+        return status;
+    }
+
+    public static String scanner() {
+        return scanner;
+    }
+
+    public static String loaderMode() {
+        return loaderMode;
+    }
+
+    public static String abi() {
+        return abi;
+    }
+
+    public static String cacheState() {
+        return cacheState;
+    }
+
     /**
-     * Loads the previous run's anchors before hooks are installed. A miss is not an error: a
-     * freshly installed host falls back to the legacy per-hook checks until its first scan ends.
+     * Loads only a receipt-matched DexKit map. The receipt is created after the full APK hash
+     * succeeds, so a cold start does not rehash unchanged large APKs.
      */
     public static void prime(Context context) {
         if (context == null) return;
         try {
-            PackageInfo pkg = context.getPackageManager()
-                    .getPackageInfo(HEALTH_PACKAGE, 0);
-            File cache = new File(new File(context.getNoBackupFilesDir(), "host-map"),
-                    "host-map-" + pkg.getLongVersionCode() + ".json");
-            if (!cache.isFile()) return;
-            JSONObject json = new JSONObject(read(cache));
-            if (json.optInt("schema", 0) != SCHEMA) return;
-            if (!HEALTH_PACKAGE.equals(json.optString("hostPackage"))) return;
-            if (pkg.getLongVersionCode() != json.optLong("versionCode", -1)) return;
+            PackageInfo pkg = context.getPackageManager().getPackageInfo(HEALTH_PACKAGE, 0);
+            List<String> apks = hostApks(pkg);
+            Stamp stamp = stamp(pkg, apks);
+            File directory = cacheDirectory(context);
+            HostMapIdentity identity = readReceipt(directory, stamp);
+            if (identity == null) return;
+            JSONObject json = validateAuthoritative(
+                    new File(directory, cacheFileName(identity.fingerprint())), identity, stamp);
+            if (json == null) return;
             Map<String, HostAnchorResolver.Anchor> parsed = parseAnchors(json);
-            if (parsed != null) {
-                anchors = parsed;
-                lastScanAtMs = json.optLong("scannedAt", 0);
-                HookRuntime.log("HOST_MAP_PRIMED roles=" + parsed.size());
-            }
+            if (parsed == null) return;
+            anchors = parsed;
+            lastScanAtMs = json.optLong("scannedAt", 0);
+            status = "ready";
+            scanner = SCANNER_DEXKIT;
+            loaderMode = "cache";
+            abi = "";
+            cacheState = "hit";
+            HookRuntime.log("HOST_MAP_PRIMED roles=" + parsed.size()
+                    + " scanner=dexkit cache=hit fingerprint="
+                    + shortHash(identity.fingerprint()));
         } catch (Throwable unavailable) {
+            status = "scanning";
+            scanner = SCANNER_PENDING;
+            loaderMode = "";
+            abi = "";
+            cacheState = "miss";
             HookRuntime.log("HOST_MAP_PRIME_MISSED " + unavailable.getClass().getSimpleName());
         }
     }
@@ -111,10 +156,11 @@ public final class HostMap {
         boolean allowed = allowed(anchor, write);
         String state = anchor == null ? "UNKNOWN" : anchor.state().name();
         String confidence = anchor == null ? "none" : anchor.confidence();
-        String action = allowed ? "install" : anchor == null && !write ? "legacy" : "skip";
+        String action = allowed ? "install"
+                : write && ("scanning".equals(status) || anchor == null) ? "defer" : "skip";
         HookRuntime.log("HOST_MAP_GATE role=" + role + " state=" + state
                 + " confidence=" + confidence + " mode=" + (write ? "write" : "read")
-                + " action=" + action);
+                + " action=" + action + " map=" + status + " scanner=" + scanner);
         return allowed;
     }
 
@@ -145,20 +191,28 @@ public final class HostMap {
     private static void scanAsync(Context context, String targetPackage, String trigger,
             boolean force, Listener listener) {
         if (context == null || targetPackage == null || targetPackage.isBlank()) return;
+        boolean effectiveForce = force || BuildConfig.DEBUG && debugForceRescan();
         if (!RUNNING.compareAndSet(false, true)) {
             finish(listener, false, externalJson(context), "BUSY");
             return;
         }
         lastError = "";
+        status = "scanning";
+        scanner = SCANNER_PENDING;
+        loaderMode = "";
+        abi = "";
+        cacheState = effectiveForce ? "rescan" : "miss";
         Context app = context.getApplicationContext() == null
                 ? context : context.getApplicationContext();
         HandlerThread thread = HookRuntime.thread("OplusBandHostMap");
         new Handler(thread.getLooper()).post(() -> {
             try {
-                scan(app, targetPackage, trigger, force, listener);
+                scan(app, targetPackage, trigger, effectiveForce, listener);
             } catch (Throwable failure) {
+                status = "degraded";
                 lastError = failure.getClass().getSimpleName();
-                HookRuntime.log("HOST_MAP_FAILED " + failure.getClass().getSimpleName()
+                HookRuntime.log("HOST_MAP_FAILED scanner=" + scanner
+                        + " reason=" + failure.getClass().getSimpleName()
                         + " " + safe(failure.getMessage()));
                 finish(listener, false, externalJson(app), lastError);
             } finally {
@@ -203,6 +257,7 @@ public final class HostMap {
         } catch (PackageManager.NameNotFoundException missing) {
             HookRuntime.log("HOST_MAP_MISSING package=" + targetPackage);
             lastError = "HOST_MAP_MISSING";
+            status = "degraded";
             finish(listener, false, null, lastError);
             return;
         }
@@ -210,58 +265,132 @@ public final class HostMap {
         if (info == null) {
             HookRuntime.log("HOST_MAP_MISSING package=" + targetPackage + " info");
             lastError = "HOST_MAP_MISSING";
+            status = "degraded";
             finish(listener, false, null, lastError);
             return;
         }
-        List<String> apks = new ArrayList<>();
-        if (info.sourceDir != null) apks.add(info.sourceDir);
-        if (info.splitSourceDirs != null) {
-            for (String split : info.splitSourceDirs) {
-                if (split != null) apks.add(split);
-            }
-        }
-        String versionName = safe(pkg.versionName);
-        long versionCode = pkg.getLongVersionCode();
-        String sourceKey = sourceKey(apks);
-        File cache = new File(new File(context.getNoBackupFilesDir(), "host-map"),
-                "host-map-" + versionCode + ".json");
-        Cached cached = force ? null
-                : readCache(cache, targetPackage, versionName, versionCode,
-                        pkg.lastUpdateTime, sourceKey);
-        if (cached != null) {
-            anchors = cached.anchors;
-            lastScanAtMs = cached.scannedAt;
-            File file = publish(context, cached.json, "cache");
-            finish(listener, true, file, "");
+        List<String> apks = hostApks(pkg);
+        Stamp stamp = stamp(pkg, apks);
+        File directory = cacheDirectory(context);
+        HostMapIdentity identity;
+        try {
+            identity = HostMapIdentity.compute(targetPackage, stamp.versionCode(),
+                    stamp.versionName(), stamp.lastUpdateTime(), apks, stamp.signerSha256(),
+                    CACHE_NAMESPACE);
+        } catch (IOException unreadable) {
+            HookRuntime.log("HOST_MAP_HASH_FAILED " + unreadable.getMessage());
+            lastError = "HOST_MAP_HASH_FAILED";
+            status = "degraded";
+            finish(listener, false, null, lastError);
             return;
         }
 
+        if (!force) {
+            JSONObject cached = validateAuthoritative(
+                    new File(directory, cacheFileName(identity.fingerprint())), identity, stamp);
+            if (cached != null) {
+                Map<String, HostAnchorResolver.Anchor> parsed = parseAnchors(cached);
+                if (parsed != null) {
+                    anchors = parsed;
+                    lastScanAtMs = cached.optLong("scannedAt", 0);
+                    status = "ready";
+                    scanner = SCANNER_DEXKIT;
+                    loaderMode = "cache";
+                    abi = "";
+                    cacheState = "hit";
+                    writeReceipt(directory, identity, stamp);
+                    pruneCache(directory, cacheFileName(identity.fingerprint()));
+                    File file = publish(context, cacheHitView(cached), "cache");
+                    HookRuntime.log("HOST_MAP_SCANNED backend=dexkit cache=hit roles="
+                            + parsed.size() + " fingerprint=" + shortHash(identity.fingerprint()));
+                    finish(listener, true, file, "");
+                    return;
+                }
+            }
+        }
+
         long started = System.currentTimeMillis();
-        HostDexIndex index;
+        DexKitNativeLoader.Result nativeResult = DexKitNativeLoader.load(context);
+        if (nativeResult.available()) {
+            try (DexKitHostLookup lookup = new DexKitHostLookup(apks)) {
+                Map<String, HostAnchorResolver.Anchor> resolved =
+                        HostAnchorResolver.resolve(lookup);
+                status = "ready";
+                scanner = SCANNER_DEXKIT;
+                loaderMode = nativeResult.mode();
+                abi = nativeResult.abi();
+                cacheState = force ? "rescan" : "miss";
+                completeAuthoritativeScan(context, targetPackage, trigger, started, pkg,
+                        apks, stamp, identity, lookup, resolved, directory, listener);
+                return;
+            } catch (Throwable dexFailure) {
+                HookRuntime.log("HOST_MAP_DEXKIT_FAILED reason="
+                        + dexFailure.getClass().getSimpleName());
+                lastError = "HOST_MAP_DEXKIT_FAILED";
+            }
+        } else {
+            HookRuntime.log("HOST_MAP_DEXKIT_UNAVAILABLE mode=" + nativeResult.mode()
+                    + " reason=" + safe(nativeResult.reason()));
+            lastError = "HOST_MAP_DEXKIT_UNAVAILABLE";
+        }
+
+        HostDexIndex legacy;
         try {
-            index = HostDexIndex.read(apks);
+            legacy = HostDexIndex.read(apks);
         } catch (IOException failure) {
-            HookRuntime.log("HOST_MAP_DEX_FAILED " + failure.getClass().getSimpleName());
+            HookRuntime.log("HOST_MAP_DEX_FAILED scanner=legacy reason="
+                    + failure.getClass().getSimpleName());
             lastError = "HOST_MAP_DEX_FAILED";
+            status = "degraded";
             finish(listener, false, null, lastError);
             return;
         }
-        Map<String, HostAnchorResolver.Anchor> resolved =
-                HostAnchorResolver.resolve(index);
-        String apkSha256 = apks.isEmpty() ? "" : sha256(new File(apks.get(0)));
-        JSONObject json = toJson(targetPackage, versionName, versionCode, pkg.lastUpdateTime,
-                trigger, started, System.currentTimeMillis(), index, resolved, apks, sourceKey,
-                apkSha256);
+        Map<String, HostAnchorResolver.Anchor> resolved = HostAnchorResolver.resolve(legacy);
+        long finished = System.currentTimeMillis();
+        status = "degraded";
+        scanner = SCANNER_LEGACY;
+        loaderMode = nativeResult.available() ? "dexkit-failed" : nativeResult.mode();
+        abi = nativeResult.abi();
+        cacheState = "memory";
+        JSONObject json = toJson(targetPackage, trigger, started, finished, pkg, apks, stamp,
+                identity, legacy, resolved, SCANNER_LEGACY, loaderMode, abi, status, cacheState);
         anchors = resolved;
         lastScanAtMs = started;
-        write(cache, json);
+        File file = publish(context, json, "legacy");
+        HookRuntime.log("HOST_MAP_SCANNED backend=legacy cache=memory dex=" + legacy.dexCount
+                + " classes=" + legacy.classCount() + " methods=" + legacy.methodCount()
+                + " ms=" + (finished - started));
+        finish(listener, true, file, lastError);
+    }
+
+    private static void completeAuthoritativeScan(Context context, String targetPackage,
+            String trigger, long started, PackageInfo pkg, List<String> apks,
+            Stamp stamp, HostMapIdentity identity, HostDexLookup lookup,
+            Map<String, HostAnchorResolver.Anchor> resolved, File directory, Listener listener) {
+        long finished = System.currentTimeMillis();
+        JSONObject json = toJson(targetPackage, trigger, started, finished, pkg, apks, stamp,
+                identity, lookup, resolved, SCANNER_DEXKIT, loaderMode, abi, status, cacheState);
+        anchors = resolved;
+        lastScanAtMs = started;
+        String fileName = cacheFileName(identity.fingerprint());
+        write(new File(directory, fileName), json);
+        writeReceipt(directory, identity, stamp);
+        pruneCache(directory, fileName);
+        JSONObject disk = validateAuthoritative(
+                new File(directory, fileName), identity, stamp);
+        if (disk == null) {
+            status = "degraded";
+            lastError = "HOST_MAP_CACHE_VERIFY";
+            HookRuntime.log("HOST_MAP_CACHE_VERIFY_FAILED scanner=dexkit");
+        }
         File file = publish(context, json, trigger);
-        HookRuntime.log("HOST_MAP_SCANNED dex=" + index.dexCount
-                + " classes=" + index.classNames.size()
-                + " methods=" + index.methodCount
-                + " literals=" + index.literalCount
-                + " ms=" + (System.currentTimeMillis() - started));
-        finish(listener, true, file, "");
+        HookRuntime.log("HOST_MAP_SCANNED backend=dexkit cache=" + cacheState
+                + " loader=" + loaderMode + " abi=" + safe(abi)
+                + " dex=" + lookup.dexCount() + " classes=" + displayCount(lookup.classCount())
+                + " methods=" + displayCount(lookup.methodCount())
+                + " ms=" + (finished - started)
+                + " fingerprint=" + shortHash(identity.fingerprint()));
+        finish(listener, true, file, status.equals("degraded") ? lastError : "");
     }
 
     private static File publish(Context context, JSONObject json, String source) {
@@ -289,6 +418,9 @@ public final class HostMap {
             external = publishToModule(context, json);
         }
         HookRuntime.log("HOST_MAP_READY source=" + source
+                + " status=" + status
+                + " scanner=" + scanner
+                + " loader=" + loaderMode
                 + " roles=" + anchors.size()
                 + " resolved=" + resolved
                 + " missing=" + missing
@@ -318,31 +450,42 @@ public final class HostMap {
         return null;
     }
 
-    private static JSONObject toJson(String targetPackage, String versionName, long versionCode,
-            long lastUpdateTime, String trigger, long started, long finished, HostDexIndex index,
-            Map<String, HostAnchorResolver.Anchor> anchors, List<String> apks, String sourceKey,
-            String apkSha256) {
+    private static JSONObject toJson(String targetPackage, String trigger, long started,
+            long finished, PackageInfo pkg, List<String> apks, Stamp stamp,
+            HostMapIdentity identity, HostDexLookup lookup,
+            Map<String, HostAnchorResolver.Anchor> anchors, String scanBackend, String loadMode,
+            String selectedAbi, String scanStatus, String cache) {
         JSONObject json = new JSONObject();
         try {
             json.put("schema", SCHEMA);
             json.put("schemaVersion", SCHEMA);
             json.put("hostPackage", targetPackage);
             json.put("package", targetPackage);
-            json.put("versionName", versionName);
-            json.put("versionCode", versionCode);
-            json.put("lastUpdateTime", lastUpdateTime);
-            json.put("sourceKey", sourceKey);
-            json.put("apkSha256", apkSha256);
+            json.put("versionName", stamp.versionName());
+            json.put("versionCode", stamp.versionCode());
+            json.put("lastUpdateTime", stamp.lastUpdateTime());
+            json.put("sourceKey", stamp.sourceKey());
+            json.put("signerSha256", stamp.signerSha256());
+            json.put("apkSetSha256", identity.apkSetSha256());
+            json.put("apkSha256", identity.apkSetSha256());
+            json.put("fingerprint", identity.fingerprint());
+            json.put("scanner", scanBackend);
+            json.put("scannerVersion", SCANNER_VERSION);
+            json.put("rulesVersion", RULES_VERSION);
+            json.put("loaderMode", loadMode);
+            json.put("abi", selectedAbi);
+            json.put("status", scanStatus);
+            json.put("cache", cache);
             JSONArray splits = new JSONArray();
             for (String apk : apks) splits.put(apk);
             json.put("splits", splits);
             json.put("trigger", trigger);
             json.put("scannedAt", finished);
             json.put("scanMs", finished - started);
-            json.put("dexCount", index.dexCount);
-            json.put("classCount", index.classNames.size());
-            json.put("methodCount", index.methodCount);
-            json.put("literalCount", index.literalCount);
+            json.put("dexCount", lookup.dexCount());
+            json.put("classCount", lookup.classCount());
+            json.put("methodCount", lookup.methodCount());
+            json.put("literalCount", lookup.literalCount());
             JSONObject roles = new JSONObject();
             for (HostAnchorResolver.Anchor anchor : anchors.values()) {
                 JSONObject item = new JSONObject();
@@ -352,6 +495,9 @@ public final class HostMap {
                 item.put("method", safe(anchor.member()));
                 item.put("evidence", safe(anchor.evidence()));
                 item.put("candidates", anchor.candidates());
+                JSONArray details = new JSONArray();
+                for (String candidate : anchor.candidateDetails()) details.put(candidate);
+                item.put("candidateDetails", details);
                 roles.put(anchor.role(), item);
             }
             json.put("anchors", roles);
@@ -366,21 +512,83 @@ public final class HostMap {
         return json;
     }
 
-    private static Cached readCache(File file, String targetPackage, String versionName,
-            long versionCode, long lastUpdateTime, String sourceKey) {
+    /**
+     * Validates the complete content identity and the DexKit provenance. Package-private so
+     * cache isolation can be tested without a running Android host process.
+     */
+    static JSONObject validateAuthoritative(JSONObject file, HostMapIdentity identity,
+            Stamp stamp) {
+        if (file.optInt("schema", 0) != SCHEMA) return null;
+        if (!SCANNER_DEXKIT.equals(file.optString("scanner"))) return null;
+        if (!SCANNER_VERSION.equals(file.optString("scannerVersion"))) return null;
+        if (!RULES_VERSION.equals(file.optString("rulesVersion"))) return null;
+        if (!stamp.hostPackage().equals(file.optString("hostPackage"))) return null;
+        if (stamp.versionCode() != file.optLong("versionCode", -1)) return null;
+        if (!stamp.versionName().equals(file.optString("versionName", ""))) return null;
+        if (stamp.lastUpdateTime() != file.optLong("lastUpdateTime", -1)) return null;
+        if (!stamp.sourceKey().equals(file.optString("sourceKey", ""))) return null;
+        if (!stamp.signerSha256().equals(file.optString("signerSha256", ""))) return null;
+        if (!identity.apkSetSha256().equals(file.optString("apkSetSha256", ""))) return null;
+        if (!identity.fingerprint().equals(file.optString("fingerprint", ""))) return null;
+        return file;
+    }
+
+    private static JSONObject validateAuthoritative(File file, HostMapIdentity identity,
+            Stamp stamp) {
         if (file == null || !file.isFile()) return null;
         try {
-            JSONObject json = new JSONObject(read(file));
-            if (json.optInt("schema", 0) != SCHEMA) return null;
-            if (!targetPackage.equals(json.optString("hostPackage"))) return null;
-            if (versionCode != json.optLong("versionCode", -1)) return null;
-            if (!versionName.equals(json.optString("versionName", ""))) return null;
-            if (lastUpdateTime != json.optLong("lastUpdateTime", -1)) return null;
-            if (!sourceKey.equals(json.optString("sourceKey", ""))) return null;
-            Map<String, HostAnchorResolver.Anchor> parsed = parseAnchors(json);
-            if (parsed == null) return null;
-            return new Cached(parsed, json.optLong("scannedAt", 0), json);
+            return validateAuthoritative(new JSONObject(read(file)), identity, stamp);
         } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void writeReceipt(File directory, HostMapIdentity identity, Stamp stamp) {
+        try {
+            JSONObject receipt = new JSONObject();
+            receipt.put("schema", SCHEMA);
+            receipt.put("hostPackage", stamp.hostPackage());
+            receipt.put("versionCode", stamp.versionCode());
+            receipt.put("versionName", stamp.versionName());
+            receipt.put("lastUpdateTime", stamp.lastUpdateTime());
+            receipt.put("sourceKey", stamp.sourceKey());
+            receipt.put("signerSha256", stamp.signerSha256());
+            receipt.put("scannerVersion", SCANNER_VERSION);
+            receipt.put("rulesVersion", RULES_VERSION);
+            receipt.put("apkSetSha256", identity.apkSetSha256());
+            receipt.put("fingerprint", identity.fingerprint());
+            receipt.put("cacheFile", cacheFileName(identity.fingerprint()));
+            write(new File(directory, RECEIPT_FILE), receipt);
+        } catch (Throwable failure) {
+            HookRuntime.log("HOST_MAP_RECEIPT_FAILED "
+                    + failure.getClass().getSimpleName());
+        }
+    }
+
+    private static HostMapIdentity readReceipt(File directory, Stamp stamp) {
+        File receiptFile = new File(directory, RECEIPT_FILE);
+        if (!receiptFile.isFile()) return null;
+        try {
+            JSONObject receipt = new JSONObject(read(receiptFile));
+            if (receipt.optInt("schema", 0) != SCHEMA) return null;
+            if (!SCANNER_VERSION.equals(receipt.optString("scannerVersion"))) return null;
+            if (!RULES_VERSION.equals(receipt.optString("rulesVersion"))) return null;
+            if (!stamp.hostPackage().equals(receipt.optString("hostPackage"))) return null;
+            if (stamp.versionCode() != receipt.optLong("versionCode", -1)) return null;
+            if (!stamp.versionName().equals(receipt.optString("versionName", ""))) return null;
+            if (stamp.lastUpdateTime() != receipt.optLong("lastUpdateTime", -1)) return null;
+            if (!stamp.sourceKey().equals(receipt.optString("sourceKey", ""))) return null;
+            if (!stamp.signerSha256().equals(receipt.optString("signerSha256", ""))) return null;
+            String fingerprint = receipt.optString("fingerprint", "");
+            if (!fingerprint.matches("[0-9a-f]{64}")) return null;
+            String cacheFile = receipt.optString("cacheFile", "");
+            if (!cacheFileName(fingerprint).equals(cacheFile)) return null;
+            HostMapIdentity identity = new HostMapIdentity(stamp.hostPackage(),
+                    stamp.versionCode(), stamp.versionName(), stamp.lastUpdateTime(),
+                    stamp.sourceKey(), stamp.signerSha256(),
+                    receipt.getString("apkSetSha256"), fingerprint);
+            return identity;
+        } catch (Throwable invalid) {
             return null;
         }
     }
@@ -393,6 +601,13 @@ public final class HostMap {
             for (Iterator<String> it = roles.keys(); it.hasNext(); ) {
                 String role = it.next();
                 JSONObject item = roles.getJSONObject(role);
+                List<String> details = new ArrayList<>();
+                JSONArray stored = item.optJSONArray("candidateDetails");
+                if (stored != null) {
+                    int limit = Math.min(stored.length(),
+                            HostAnchorResolver.CANDIDATE_STORE_LIMIT);
+                    for (int i = 0; i < limit; i++) details.add(stored.optString(i, ""));
+                }
                 parsed.put(role, new HostAnchorResolver.Anchor(
                         role,
                         HostAnchorResolver.State.valueOf(item.getString("state")),
@@ -400,11 +615,81 @@ public final class HostMap {
                         item.getString("class"),
                         item.getString("method"),
                         item.getString("evidence"),
-                        item.optInt("candidates", 0)));
+                        item.optInt("candidates", 0),
+                        details));
             }
             return parsed.size() == HostAnchorResolver.roleNames().size() ? parsed : null;
         } catch (Throwable invalid) {
             return null;
+        }
+    }
+
+    private static Stamp stamp(PackageInfo pkg, List<String> apks) {
+        return new Stamp(HEALTH_PACKAGE, pkg.versionName == null ? "" : pkg.versionName,
+                pkg.getLongVersionCode(), pkg.lastUpdateTime,
+                HostMapIdentity.sourceKey(apks), signerSha256(pkg));
+    }
+
+    private static List<String> hostApks(PackageInfo pkg) {
+        ApplicationInfo info = pkg.applicationInfo;
+        List<String> apks = new ArrayList<>();
+        if (info != null && info.sourceDir != null && !info.sourceDir.isBlank()) {
+            apks.add(info.sourceDir);
+        }
+        if (info != null && info.splitSourceDirs != null) {
+            String[] splits = Arrays.stream(info.splitSourceDirs)
+                    .filter(path -> path != null && !path.isBlank())
+                    .sorted().toArray(String[]::new);
+            apks.addAll(Arrays.asList(splits));
+        }
+        return List.copyOf(apks);
+    }
+
+    private static String signerSha256(PackageInfo pkg) {
+        try {
+            SigningInfo signing = pkg.signingInfo;
+            Signature[] signatures = signing == null ? null : signing.getApkContentsSigners();
+            if (signatures == null || signatures.length == 0) {
+                signatures = pkg.signatures;
+            }
+            if (signatures == null || signatures.length == 0) return "";
+            List<byte[]> certificates = new ArrayList<>();
+            for (Signature signature : signatures) {
+                if (signature != null) certificates.add(signature.toByteArray());
+            }
+            return HostMapIdentity.certificateSha256(certificates);
+        } catch (Throwable unavailable) {
+            return "";
+        }
+    }
+
+    private static File cacheDirectory(Context context) {
+        return new File(context.getNoBackupFilesDir(), "host-map");
+    }
+
+    private static String cacheFileName(String fingerprint) {
+        return "host-map-" + fingerprint + ".json";
+    }
+
+    private static JSONObject cacheHitView(JSONObject cached) {
+        try {
+            return new JSONObject(cached.toString())
+                    .put("loaderMode", "cache")
+                    .put("abi", "")
+                    .put("status", "ready")
+                    .put("cache", "hit");
+        } catch (Throwable unavailable) {
+            return cached;
+        }
+    }
+
+    private static void pruneCache(File directory, String current) {
+        File[] files = directory.listFiles();
+        if (files == null) return;
+        for (File file : files) {
+            String name = file.getName();
+            if (file.isFile() && name.startsWith("host-map-") && name.endsWith(".json")
+                    && !current.equals(name)) file.delete();
         }
     }
 
@@ -424,6 +709,8 @@ public final class HostMap {
                 out.write(json.toString(2).getBytes(StandardCharsets.UTF_8));
             } catch (IOException | org.json.JSONException failure) {
                 HookRuntime.log("HOST_MAP_WRITE_FAILED " + failure.getClass().getSimpleName());
+            } finally {
+                temporary.delete();
             }
         }
     }
@@ -438,28 +725,28 @@ public final class HostMap {
         return value == null ? "" : value;
     }
 
-    static String sourceKey(List<String> apks) {
-        StringBuilder key = new StringBuilder();
-        for (String path : apks) {
-            File file = new File(path);
-            if (key.length() > 0) key.append('|');
-            key.append(path).append(':').append(file.length()).append(':')
-                    .append(file.lastModified());
-        }
-        return key.toString();
+    private static String displayCount(int value) {
+        return value < 0 ? "on-demand" : Integer.toString(value);
     }
 
-    private static String sha256(File file) {
-        if (file == null || !file.isFile()) return "";
-        try (FileInputStream in = new FileInputStream(file)) {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] buffer = new byte[8192];
-            int count;
-            while ((count = in.read(buffer)) > 0) digest.update(buffer, 0, count);
-            return HexFormat.of().formatHex(digest.digest());
-        } catch (Exception unavailable) {
-            return "";
+    private static String shortHash(String value) {
+        if (value == null || value.length() <= 12) return safe(value);
+        return value.substring(0, 12);
+    }
+
+    private static boolean debugForceRescan() {
+        try {
+            Class<?> properties = Class.forName("android.os.SystemProperties");
+            Object value = properties.getMethod("get", String.class, String.class)
+                    .invoke(null, "debug.oplusbridge.hostmap_rescan", "0");
+            return "1".equals(value);
+        } catch (Throwable unavailable) {
+            return false;
         }
+    }
+
+    static String sourceKey(List<String> apks) {
+        return HostMapIdentity.sourceKey(apks);
     }
 
     private static void finish(Listener listener, boolean ok, File json, String error) {
@@ -471,6 +758,6 @@ public final class HostMap {
         }
     }
 
-    private record Cached(Map<String, HostAnchorResolver.Anchor> anchors, long scannedAt,
-            JSONObject json) {}
+    record Stamp(String hostPackage, String versionName, long versionCode,
+            long lastUpdateTime, String sourceKey, String signerSha256) {}
 }

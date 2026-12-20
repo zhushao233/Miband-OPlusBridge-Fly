@@ -6,6 +6,7 @@ import java.util.List;
 import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 
 /** Verifies dual-version 6.9.x / 6.11.7 host compatibility helpers. */
 public final class OHealth6117CompatTest {
@@ -39,12 +40,34 @@ public final class OHealth6117CompatTest {
         private final String sportDataStatDao = "dao-6117";
     }
 
+    public static class RowInfo {}
+
+    public static final class RowSubInfo extends RowInfo {}
+
+    public static final class OtherRowInfo {}
+
+    public static final class WrongDeviceRow {
+        public WrongDeviceRow(OtherRowInfo info) {}
+    }
+
+    public static final class RightDeviceRow {
+        public RightDeviceRow(RowInfo info) {}
+    }
+
     @Test public void stepAuditFindsInheritedProtectedAndPrivateFields() throws Exception {
         SubStat6117 instance = new SubStat6117();
         assertEquals("shared-db",
                 OHealthStepAggregateHook.NativeAccess.findField(SubStat6117.class, "db").get(instance));
         assertEquals("dao-6117",
                 OHealthStepAggregateHook.NativeAccess.findField(SubStat6117.class, "sportDataStatDao").get(instance));
+    }
+
+    @Test public void deviceRowSelectionSkipsUnrelatedConstructors() {
+        assertSame(RightDeviceRow.class, OHealthDeviceHook.rowType(
+                RowInfo.class, WrongDeviceRow.class, RightDeviceRow.class));
+        assertSame(RightDeviceRow.class, OHealthDeviceHook.rowType(
+                RowSubInfo.class, WrongDeviceRow.class, RightDeviceRow.class));
+        assertNull(OHealthDeviceHook.rowType(RowInfo.class, WrongDeviceRow.class));
     }
 
     @Test public void deviceRowsMap6117ItemTypesToNativeActivities() {

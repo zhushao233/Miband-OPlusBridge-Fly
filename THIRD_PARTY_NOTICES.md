@@ -31,6 +31,10 @@ Gadgetbridge 的固定提交为 `75f923904f8504b03fabdee0987fd1c269a92278`；
 | protobuf-javalite | 4.32.0 | BSD-3-Clause |
 | Bouncy Castle（bcprov-jdk18on） | 1.81 | MIT |
 | Apache Commons Compress | 1.27.1 | Apache-2.0 |
+| DexKit | 2.3.1 | LGPL-3.0 / Apache-2.0 |
+| FlatBuffers Java | 23.5.26 | Apache-2.0 |
+| Rikka libcxx Prefab | 1.2.0 | Apache-2.0 |
+| Kotlin Standard Library（实际解析版本） | 2.4.20 | Apache-2.0 |
 | AndroidX AppCompat | 1.7.0 | Apache-2.0 |
 | Material Components for Android | 1.14.0 | Apache-2.0 |
 | libxposed API | 102.0.0 | Apache-2.0 |
@@ -38,6 +42,24 @@ Gadgetbridge 的固定提交为 `75f923904f8504b03fabdee0987fd1c269a92278`；
 | org.json（仅测试） | 20250517 | Public Domain |
 
 上述依赖通过 Gradle 解析，其许可证随构件元数据提供，不在本仓库重复收录全文。
+
+### DexKit 与原生定位库
+
+DexKit 2.3.1 来自 [LuckyPray/DexKit](https://github.com/LuckyPray/DexKit)，坐标为
+`org.luckypray:dexkit:2.3.1`。Maven POM 标注 LGPL-3.0 与 Apache-2.0；
+对应许可文本见 [LGPL-3.0](https://www.gnu.org/licenses/lgpl-3.0.html) 与
+[Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0.txt)，对应源码构件为
+`org.luckypray:dexkit:2.3.1:sources`。本项目仅在宿主进程内以只读方式分析已安装的
+OPPO 健康 APK，不修改宿主 APK，也不限制用户替换该原生库。
+
+该库的运行时传递依赖为 FlatBuffers Java 23.5.26
+（[google/flatbuffers](https://github.com/google/flatbuffers)，Apache-2.0）、
+Rikka libcxx Prefab 1.2.0
+（[RikkaW/libcxx-prefab](https://github.com/RikkaW/libcxx-prefab)，Apache-2.0），
+以及由项目统一解析为 2.4.20 的 Kotlin 标准库
+（[JetBrains/kotlin](https://github.com/JetBrains/kotlin)，Apache-2.0）。
+DexKit 的原生库随 APK 的对应 ABI 分发；宿主进程仅在直接加载不可用时，从模块已签名
+APK 中提取该库到应用私有代码缓存目录后加载。
 
 ## ColorOS 引导页资源
 

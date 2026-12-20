@@ -36,6 +36,19 @@ public final class OHealthHealthImportHookTest {
         assertFalse(OHealthHealthImportHook.shouldIgnoreTouristWrite(false, false));
     }
 
+    @Test public void staleTouristModeOnlyClearsForStoredSignedAccount() {
+        assertTrue(OHealthHealthImportHook.shouldExitTouristMode(
+                true, true, true, 1));
+        assertFalse(OHealthHealthImportHook.shouldExitTouristMode(
+                false, true, true, 1));
+        assertFalse(OHealthHealthImportHook.shouldExitTouristMode(
+                true, false, true, 1));
+        assertFalse(OHealthHealthImportHook.shouldExitTouristMode(
+                true, true, false, 1));
+        assertFalse(OHealthHealthImportHook.shouldExitTouristMode(
+                true, true, true, 2));
+    }
+
     @Test public void acLoginOnlyAcceptsTheLoginStateValue() {
         assertTrue(OHealthAccountBridge.acLogin(1));
         assertFalse(OHealthAccountBridge.acLogin(0));

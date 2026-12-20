@@ -23,7 +23,7 @@ import java.util.zip.ZipFile;
  * signatures are kept as 64-bit hashes so a 134 MB apk stays affordable inside the host process.
  * Full members are retained only for the classes a resolver may inspect.
  */
-final class HostDexIndex {
+final class HostDexIndex implements HostDexLookup {
     private static final long MAX_DEX_BYTES = 64L * 1024L * 1024L;
     private static final Set<String> FOCUS = Set.of(
             "com.heytap.health.wallet.utils.j",
@@ -119,32 +119,48 @@ final class HostDexIndex {
         return middle.isEmpty() || middle.chars().allMatch(Character::isDigit);
     }
 
-    boolean hasClass(String name) {
+    @Override public boolean hasClass(String name) {
         return classHashes.contains(hash("C|" + name));
     }
 
-    boolean hasMethod(String owner, String name, String descriptor) {
+    @Override public boolean hasMethod(String owner, String name, String descriptor) {
         return methodHashes.contains(hash("M|" + owner + "|" + name + "|" + descriptor));
     }
 
-    boolean hasField(String owner, String name, String type) {
+    @Override public boolean hasField(String owner, String name, String type) {
         return fieldHashes.contains(hash("F|" + owner + "|" + name + "|" + type));
     }
 
-    boolean hasLiteral(String literal) {
+    @Override public boolean hasLiteral(String literal) {
         return literalHashes.contains(hash("S|" + literal));
     }
 
-    HostClass hostClass(String name) {
+    @Override public HostClass hostClass(String name) {
         return classes.get(name);
     }
 
-    List<String> wearableClasses() {
+    @Override public List<String> wearableClasses() {
         List<String> found = new ArrayList<>();
         for (String name : classNames) {
             if (name.startsWith(WEARABLE) && name.indexOf('$') < 0) found.add(name);
         }
         return found;
+    }
+
+    @Override public int dexCount() {
+        return dexCount;
+    }
+
+    @Override public int classCount() {
+        return classNames.size();
+    }
+
+    @Override public int methodCount() {
+        return methodCount;
+    }
+
+    @Override public int literalCount() {
+        return literalCount;
     }
 
     private void dex(ZipFile zip, ZipEntry entry, Set<String> seenClasses) throws IOException {

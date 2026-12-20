@@ -16,7 +16,8 @@ final class OHealthAccountBridge {
     private static final String PREFS = "com.heytap.health.base.sp.k0";
     private static final String AC_UTILS = "com.badlogic.gdx.scenes.scene2d.ui.o";
     private static final String AC_UTILS_6132 = "i71.a";
-    private static final String TOURIST_STATUS = "ki.q";
+    private static final String TOURIST_STATUS_611 = "sk.q";
+    private static final String TOURIST_STATUS_613 = "ki.q";
 
     private final Method accountEntry;
     private final boolean entryReturnsAccount;
@@ -24,6 +25,7 @@ final class OHealthAccountBridge {
     private final Method ssoid;
     private final Method acState;
     private final Method touristStatus;
+    private final Method touristSetter;
     private final Method prefsDefault;
     private final Method prefsString;
     private final Method prefsBoolean;
@@ -32,6 +34,7 @@ final class OHealthAccountBridge {
 
     private OHealthAccountBridge(Method accountEntry, boolean entryReturnsAccount,
             Method getAccount, Method ssoid, Method acState, Method touristStatus,
+            Method touristSetter,
             Method prefsDefault, Method prefsString, Method prefsBoolean, String unavailable) {
         this.accountEntry = accountEntry;
         this.entryReturnsAccount = entryReturnsAccount;
@@ -39,6 +42,7 @@ final class OHealthAccountBridge {
         this.ssoid = ssoid;
         this.acState = acState;
         this.touristStatus = touristStatus;
+        this.touristSetter = touristSetter;
         this.prefsDefault = prefsDefault;
         this.prefsString = prefsString;
         this.prefsBoolean = prefsBoolean;
@@ -53,6 +57,7 @@ final class OHealthAccountBridge {
         Method ssoid = null;
         Method acState = null;
         Method touristStatus = null;
+        Method touristSetter = null;
         Method prefs = null;
         Method prefsString = null;
         Method prefsBoolean = null;
@@ -82,11 +87,16 @@ final class OHealthAccountBridge {
             unavailable = missing.getClass().getSimpleName() + ":" + missing.getMessage();
         }
         acState = resolveAcState(loader);
-        try {
-            touristStatus = Class.forName(TOURIST_STATUS, false, loader).getMethod("b");
-        } catch (ReflectiveOperationException | LinkageError ignored) { }
+        for (String name : new String[]{TOURIST_STATUS_613, TOURIST_STATUS_611}) {
+            try {
+                Class<?> type = Class.forName(name, false, loader);
+                if (touristStatus == null) touristStatus = touristStatusMethod(type);
+                if (touristSetter == null) touristSetter = touristSetterMethod(type);
+                if (touristStatus != null && touristSetter != null) break;
+            } catch (ReflectiveOperationException | LinkageError ignored) { }
+        }
         return new OHealthAccountBridge(direct != null ? direct : wallet,
-                directReturnsAccount, account, ssoid, acState, touristStatus, prefs,
+                directReturnsAccount, account, ssoid, acState, touristStatus, touristSetter, prefs,
                 prefsString, prefsBoolean, unavailable);
     }
 
@@ -182,6 +192,17 @@ final class OHealthAccountBridge {
         }
     }
 
+    /** Clear a stale tourist flag left by a host downgrade, using Health's own setter. */
+    boolean clearTouristMode() {
+        if (touristSetter == null) return false;
+        try {
+            touristSetter.invoke(null, false);
+            return true;
+        } catch (Throwable failure) {
+            return false;
+        }
+    }
+
     String readStoredToken() {
         if (prefsDefault == null || prefsString == null) return null;
         try {
@@ -226,6 +247,24 @@ final class OHealthAccountBridge {
         try {
             Method method = type.getMethod(name, Context.class);
             return method.getReturnType() == int.class ? method : null;
+        } catch (ReflectiveOperationException | LinkageError ignored) {
+            return null;
+        }
+    }
+
+    static Method touristStatusMethod(Class<?> type) {
+        try {
+            Method method = type.getMethod("b");
+            return method.getReturnType() == boolean.class ? method : null;
+        } catch (ReflectiveOperationException | LinkageError ignored) {
+            return null;
+        }
+    }
+
+    static Method touristSetterMethod(Class<?> type) {
+        try {
+            Method method = type.getMethod("m", boolean.class);
+            return method.getReturnType() == void.class ? method : null;
         } catch (ReflectiveOperationException | LinkageError ignored) {
             return null;
         }

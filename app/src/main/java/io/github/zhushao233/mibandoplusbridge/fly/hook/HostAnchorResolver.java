@@ -7,6 +7,8 @@ import java.util.Map;
 
 /** Resolves the host roles the bridge needs. A role is never guessed from a partial match. */
 final class HostAnchorResolver {
+    static final int CANDIDATE_STORE_LIMIT = 32;
+    private static final int CANDIDATE_LOG_LIMIT = 8;
     static final String WEATHER = "weather";
     static final String DEVICE_CARD = "deviceCard";
     static final String DEVICE_TAB_LIST = "deviceTabList";
@@ -42,16 +44,44 @@ final class HostAnchorResolver {
     enum State { RESOLVED, MISSING, AMBIGUOUS }
 
     record Anchor(String role, State state, String confidence, String className, String member,
-            String evidence, int candidates) {
+            String evidence, int candidates, List<String> candidateDetails) {
+        Anchor {
+            candidateDetails = candidateDetails == null
+                    ? List.of() : List.copyOf(candidateDetails);
+        }
+
+        Anchor(String role, State state, String confidence, String className, String member,
+                String evidence, int candidates) {
+            this(role, state, confidence, className, member, evidence, candidates, List.of());
+        }
+
         String logLine() {
             StringBuilder line = new StringBuilder("HOST_MAP_ANCHOR role=").append(role)
                     .append(" state=").append(state)
                     .append(" confidence=").append(confidence);
             if (className != null && !className.isBlank()) line.append(" class=").append(className);
             if (member != null && !member.isBlank()) line.append(" method=").append(member);
-            if (state == State.AMBIGUOUS) line.append(" candidates=").append(candidates);
+            if (state == State.AMBIGUOUS) {
+                line.append(" candidates=").append(candidates);
+                if (!candidateDetails.isEmpty()) {
+                    line.append(" details=[");
+                    int limit = Math.min(CANDIDATE_LOG_LIMIT, candidateDetails.size());
+                    for (int i = 0; i < limit; i++) {
+                        if (i > 0) line.append(',');
+                        line.append(shortText(candidateDetails.get(i)));
+                    }
+                    if (candidateDetails.size() > limit) line.append(",...");
+                    line.append(']');
+                }
+            }
             if (evidence != null && !evidence.isBlank()) line.append(" evidence=").append(evidence);
             return line.toString();
+        }
+
+        private static String shortText(String value) {
+            if (value == null) return "";
+            String compact = value.replace(',', ';').replace(']', ')');
+            return compact.length() <= 180 ? compact : compact.substring(0, 177) + "...";
         }
     }
 
@@ -94,7 +124,7 @@ final class HostAnchorResolver {
         return ROLES;
     }
 
-    static Map<String, Anchor> resolve(HostDexIndex index) {
+    static Map<String, Anchor> resolve(HostDexLookup index) {
         Map<String, Anchor> anchors = new LinkedHashMap<>();
         anchors.put(ACCOUNT_RESTORE, accountRestore(index));
         anchors.put(HEYTAP_CONTEXT, heytapContext(index));
@@ -151,7 +181,7 @@ final class HostAnchorResolver {
         return anchors;
     }
 
-    private static Anchor accountRestore(HostDexIndex index) {
+    private static Anchor accountRestore(HostDexLookup index) {
         String wallet = "()Lcom/heytap/health/account/internal/IInternal;";
         String getAccount = "()Lcom/heytap/health/account/impl/manager/o;";
         String directAccount = "()Lcom/heytap/health/account/IAccount;";
@@ -175,7 +205,7 @@ final class HostAnchorResolver {
                 + ",internal=" + internalOk + ",ssoid=" + ssoidOk);
     }
 
-    private static Anchor heytapContext(HostDexIndex index) {
+    private static Anchor heytapContext(HostDexLookup index) {
         if (index.hasField("ya.a", "INSTANCE", "Lya/a;")
                 && index.hasField("ya.a", "common", "Lya/c;")
                 && index.hasMethod("ya.c", "getApplicationContext",
@@ -206,7 +236,7 @@ final class HostAnchorResolver {
         return missing(HEYTAP_CONTEXT, "context-holder");
     }
 
-    private static Anchor sleepDelete(HostDexIndex index) {
+    private static Anchor sleepDelete(HostDexLookup index) {
         String manager = "com.heytap.databaseengineservice.OIHealthManager";
         String descriptor = "(Lcom/heytap/databaseengine/option/DataDeleteOption;"
                 + "Lcom/heytap/databaseengine/callback/IDataOperateListener;)V";
@@ -220,7 +250,7 @@ final class HostAnchorResolver {
                 "com.heytap.databaseengineservice.store.SportDataStore");
     }
 
-    private static Anchor insertSport(HostDexIndex index) {
+    private static Anchor insertSport(HostDexLookup index) {
         String descriptor = "(L" + INSERT.replace('.', '/') + ";)Lio/reactivex/rxjava3/core/Observable;";
         if (index.hasMethod(SPORT_API, "insertSportHealthData", descriptor)) {
             return resolved(INSERT_SPORT, "signature", SPORT_API,
@@ -233,7 +263,7 @@ final class HostAnchorResolver {
         return missing(INSERT_SPORT, "insert-method");
     }
 
-    private static Anchor sleepSegment(HostDexIndex index) {
+    private static Anchor sleepSegment(HostDexLookup index) {
         HostDexIndex.HostClass sleep = index.hostClass(SLEEP);
         if (sleep == null) return missing(SLEEP_SEGMENT, "sleep-class");
         boolean setters = has(sleep, "setStartTimestamp", "(J)V")
@@ -251,7 +281,7 @@ final class HostAnchorResolver {
         return missing(SLEEP_SEGMENT, "sleep-row-members");
     }
 
-    private static Anchor panelInit(HostDexIndex index) {
+    private static Anchor panelInit(HostDexLookup index) {
         HostDexIndex.HostClass panel = index.hostClass(PANEL_MODEL);
         if (panel == null) return missing(PANEL_INIT, "panel-model");
         if (has(panel, "initData",
@@ -269,7 +299,7 @@ final class HostAnchorResolver {
         return missing(PANEL_INIT, "panel-init-method");
     }
 
-    private static Anchor panelFunction(HostDexIndex index) {
+    private static Anchor panelFunction(HostDexLookup index) {
         HostDexIndex.HostClass panel = index.hostClass(PANEL_ACTIVITY);
         if (panel == null) return missing(PANEL_FUNCTION, "panel-activity");
         if (has(panel, "showNewFunctionItem", "()Z") || has(panel, "showNewFunctionItem", "()V")) {
@@ -287,7 +317,7 @@ final class HostAnchorResolver {
         return missing(PANEL_FUNCTION, "legacy-method-removed; boolean-queries=" + candidates);
     }
 
-    private static Anchor deviceImageWatch(HostDexIndex index) {
+    private static Anchor deviceImageWatch(HostDexLookup index) {
         HostDexIndex.HostClass watch = index.hostClass(WATCH);
         if (watch == null) return missing(DEVICE_IMAGE_WATCH, "watch-view");
         if (has(watch, "updateId", "(Z)V") && has(watch, "setBlackFaceView", "()V")) {
@@ -301,7 +331,7 @@ final class HostAnchorResolver {
         return missing(DEVICE_IMAGE_WATCH, "watch-view-methods");
     }
 
-    private static Anchor watchFace(HostDexIndex index) {
+    private static Anchor watchFace(HostDexLookup index) {
         HostDexIndex.HostClass item = index.hostClass(WATCH_FACE_ITEM);
         if (item != null && has(item, "initData", "(Ljava/util/Map;)V")) {
             return resolved(WATCH_FACE, "literal", WATCH_FACE_ITEM, "initData(Map)",
@@ -317,7 +347,7 @@ final class HostAnchorResolver {
                 + index.hasClass(WATCH_FACE_ADAPTER));
     }
 
-    private static Anchor sleepHome(HostDexIndex index) {
+    private static Anchor sleepHome(HostDexLookup index) {
         if (index.hasClass(SLEEP_CARD)) {
             return resolved(SLEEP_HOME, "exact", SLEEP_CARD, "", "class-present");
         }
@@ -338,7 +368,7 @@ final class HostAnchorResolver {
                 + ",card=" + index.hasClass(SLEEP_TIME_CARD));
     }
 
-    private static Anchor knownClass(String role, HostDexIndex index, String... classes) {
+    private static Anchor knownClass(String role, HostDexLookup index, String... classes) {
         for (String name : classes) {
             if (!name.isBlank() && index.hasClass(name)) {
                 return resolved(role, "exact", name, "", "class-present");
@@ -347,7 +377,7 @@ final class HostAnchorResolver {
         return missing(role, "classes=" + String.join(",", classes));
     }
 
-    private static Anchor wearableRow(HostDexIndex index) {
+    private static Anchor wearableRow(HostDexLookup index) {
         List<String> rows = index.wearableClasses();
         if (rows.isEmpty()) return missing(DEVICE_ROW, "wearable-prefix");
         String known = "com.heytap.health.device.tab.bean.WearableDevice";
@@ -360,10 +390,10 @@ final class HostAnchorResolver {
                     "wearable-classes=1");
         }
         return new Anchor(DEVICE_ROW, State.AMBIGUOUS, "signature", null, "wearable-row",
-                "wearable-classes=" + rows.size(), rows.size());
+                "wearable-classes=" + rows.size(), rows.size(), limited(rows));
     }
 
-    private static Anchor findRow(HostDexIndex index) {
+    private static Anchor findRow(HostDexLookup index) {
         String legacy = "com.heytap.health.device.tab.itemview.wearable.MenuFindDeviceItem";
         String legacy6117 = "com.heytap.health.device.tab.itemview.wearable.f0";
         if (index.hasClass(legacy)) {
@@ -389,7 +419,7 @@ final class HostAnchorResolver {
         }
         if (named.size() > 1) {
             return new Anchor(FIND_ROW, State.AMBIGUOUS, "signature", null, null,
-                    "find-row-names=" + named.size(), named.size());
+                    "find-row-names=" + named.size(), named.size(), limited(named));
         }
 
         List<String> clickable = new java.util.ArrayList<>();
@@ -406,12 +436,12 @@ final class HostAnchorResolver {
         }
         if (clickable.size() > 1) {
             return new Anchor(FIND_ROW, State.AMBIGUOUS, "signature", null, null,
-                    "click-rows=" + clickable.size(), clickable.size());
+                    "click-rows=" + clickable.size(), clickable.size(), limited(clickable));
         }
         return missing(FIND_ROW, "find-row-name-and-click-method");
     }
 
-    private static String clickMember(HostDexIndex index, String className) {
+    private static String clickMember(HostDexLookup index, String className) {
         HostDexIndex.HostClass row = index.hostClass(className);
         if (row == null) return "";
         for (HostDexIndex.MethodSig method : row.methods) {
@@ -425,6 +455,11 @@ final class HostAnchorResolver {
 
     private static String simpleName(String className) {
         return className.substring(className.lastIndexOf('.') + 1);
+    }
+
+    private static List<String> limited(List<String> values) {
+        int count = Math.min(CANDIDATE_STORE_LIMIT, values.size());
+        return List.copyOf(values.subList(0, count));
     }
 
     private static boolean has(HostDexIndex.HostClass host, String name, String descriptor) {

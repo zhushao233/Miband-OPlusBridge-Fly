@@ -50,9 +50,11 @@ public final class HostMapActivity extends AppCompatActivity {
             scanning = false;
             rescan.setEnabled(true);
             render();
-            if (ok) {
+            if (ok && (error == null || error.isBlank())) {
                 String path = file == null ? "应用外部目录" : file.getAbsolutePath();
                 status.setText("扫描完成，已保存到 " + path);
+            } else if (ok) {
+                status.setText("已使用降级结果：" + error);
             } else {
                 status.setText("扫描中断：" + (error == null || error.isBlank() ? "稍后再试" : error));
             }
@@ -74,13 +76,28 @@ public final class HostMapActivity extends AppCompatActivity {
         StringBuilder host = new StringBuilder();
         host.append("版本：").append(text(json, "versionName", "—")).append('\n');
         host.append("版本号：").append(json.optLong("versionCode", 0)).append('\n');
+        host.append("扫描后端：").append(text(json, "scanner", "—")).append('\n');
+        host.append("加载方式：").append(text(json, "loaderMode", "—")).append('\n');
+        host.append("进程 ABI：").append(text(json, "abi", "—")).append('\n');
+        host.append("映射状态：").append(text(json, "status", "—")).append('\n');
+        host.append("缓存状态：").append(text(json, "cache", "—")).append('\n');
         JSONArray splits = json.optJSONArray("splits");
         host.append("APK 分片：").append(splits == null ? 0 : splits.length()).append('\n');
-        String hash = json.optString("apkSha256", "");
-        host.append("APK 哈希：").append(shortHash(hash)).append('\n');
+        String hash = json.optString("fingerprint", json.optString("apkSha256", ""));
+        host.append("内容指纹：").append(shortHash(hash)).append('\n');
+        JSONObject anchors = json.optJSONObject("anchors");
+        int ambiguous = 0;
+        if (anchors != null) {
+            java.util.Iterator<String> keys = anchors.keys();
+            while (keys.hasNext()) {
+                JSONObject item = anchors.optJSONObject(keys.next());
+                if (item != null && "AMBIGUOUS".equals(item.optString("state"))) ambiguous++;
+            }
+        }
+        host.append("多候选角色：").append(ambiguous).append('\n');
         host.append("Dex：").append(json.optInt("dexCount", 0)).append('\n');
-        host.append("类：").append(json.optInt("classCount", 0)).append('\n');
-        host.append("方法：").append(json.optInt("methodCount", 0)).append('\n');
+        host.append("类：").append(countText(json, "classCount")).append('\n');
+        host.append("方法：").append(countText(json, "methodCount")).append('\n');
         host.append("扫描耗时：").append(json.optLong("scanMs", 0)).append(" ms");
         hostText.setText(host.toString());
 
@@ -125,5 +142,10 @@ public final class HostMapActivity extends AppCompatActivity {
     private static String shortHash(String value) {
         if (value == null || value.isBlank()) return "—";
         return value.length() <= 16 ? value : value.substring(0, 16) + "…";
+    }
+
+    private static String countText(JSONObject json, String key) {
+        int value = json.optInt(key, -1);
+        return value < 0 ? "按需查询" : Integer.toString(value);
     }
 }

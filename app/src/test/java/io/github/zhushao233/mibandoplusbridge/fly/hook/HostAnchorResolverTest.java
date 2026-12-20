@@ -34,6 +34,9 @@ public final class HostAnchorResolverTest {
 
         assertEquals(HostAnchorResolver.State.AMBIGUOUS, row.state());
         assertEquals(2, row.candidates());
+        assertTrue(row.candidateDetails().contains(
+                "com.heytap.health.device.tab.itemview.wearable.a"));
+        assertTrue(row.logLine().contains("details=["));
     }
 
     @Test public void oneWearableRowResolvesBySignature() throws Exception {

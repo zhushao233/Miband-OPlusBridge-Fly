@@ -316,6 +316,11 @@ public final class EntryPoint extends XposedModule {
         boolean sportDaemon = isSportDaemonProcess(process);
         probe("OHEALTH_HOOKS_BEGIN process=" + process);
         HostMap.prime(context);
+        probe("OHEALTH_HOST_MAP_BOOT process=" + process
+                + " hostMap=" + HostMap.status()
+                + " scanner=" + HostMap.scanner()
+                + " loader=" + HostMap.loaderMode()
+                + " cache=" + HostMap.cacheState());
         if (!main) {
             OHealthHealthImportHook.installTokenFallbackOnly(context, loader);
         }
@@ -432,6 +437,11 @@ public final class EntryPoint extends XposedModule {
             }
         }
         probeTrace(context, healthSummary(process, ok, fail));
+        probe("OHEALTH_HOOKS_STATE process=" + process
+                + " hostMap=" + HostMap.status()
+                + " scanner=" + HostMap.scanner()
+                + " loader=" + HostMap.loaderMode()
+                + " cache=" + HostMap.cacheState());
         if (fail == 0) {
             ModuleStatusReporter.initialized(context, HEALTH_PACKAGE, process);
         } else {
