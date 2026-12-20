@@ -10,12 +10,11 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.UserManager;
 import android.text.format.DateFormat;
-import android.view.KeyEvent;
 import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.FileProvider;
-import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.progressindicator.LinearProgressIndicator;
+import com.itos.coui.host.CouiProgressDialog;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BandCatalog;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BandStateRepository;
 import io.github.zhushao233.mibandoplusbridge.fly.data.DeviceLogPublisher;
@@ -26,6 +25,7 @@ import io.github.zhushao233.mibandoplusbridge.fly.protocol.XiaomiMassReceive;
 import io.github.zhushao233.mibandoplusbridge.fly.service.BandLiveService;
 import io.github.zhushao233.mibandoplusbridge.fly.ui.BridgeScreen;
 import io.github.zhushao233.mibandoplusbridge.fly.ui.Copy;
+import io.github.zhushao233.mibandoplusbridge.fly.ui.UiStyle;
 import java.io.File;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -47,9 +47,8 @@ public final class DeviceLogActivity extends AppCompatActivity {
     private BridgeScreen.ActionRow pull;
     private BridgeScreen.ActionRow reconnect;
     private BridgeScreen.ActionRow share;
-    private android.app.Dialog progressDialog;
+    private CouiProgressDialog progressDialog;
     private LinearProgressIndicator progressBar;
-    private TextView progressStatus;
     private File lastBundle;
     private boolean pulling;
     private boolean determinateStarted;
@@ -219,8 +218,8 @@ public final class DeviceLogActivity extends AppCompatActivity {
             main.post(() -> {
                 if (isDestroyed()) return;
                 setProgress(100);
-                if (progressStatus != null) {
-                    progressStatus.setText("接收完成，正在保存、展开并生成可浏览 ZIP…");
+                if (progressDialog != null) {
+                    progressDialog.setMessage("接收完成，正在保存、展开并生成可浏览 ZIP…");
                 }
                 status.setText("手环日志接收完成，正在保存到手机下载目录…");
                 worker.execute(() -> {
@@ -311,16 +310,14 @@ public final class DeviceLogActivity extends AppCompatActivity {
         String text = "正在接收 " + progress.fileName() + "\n"
                 + progress.currentPart() + "/" + progress.totalParts()
                 + " 片 · " + percent + "% · " + size(progress.bytes());
-        if (progressStatus != null) progressStatus.setText(text);
+        if (progressDialog != null) progressDialog.setMessage(text);
         status.setText(text);
     }
 
     private void showProgressModal() {
         dismissProgressModal();
-        android.view.View content = getLayoutInflater().inflate(
+        progressBar = (LinearProgressIndicator) getLayoutInflater().inflate(
                 R.layout.dialog_device_log_progress, null, false);
-        progressStatus = content.findViewById(R.id.device_log_progress_status);
-        progressBar = content.findViewById(R.id.device_log_progress);
         configureRequestWave();
         progressBar.setIndeterminate(true);
         progressBar.setMax(100);
@@ -328,29 +325,25 @@ public final class DeviceLogActivity extends AppCompatActivity {
         progressNullCalls = 0;
         progressValueCalls = 0;
         lastLoggedProgress = -1;
+        progressDialog = CouiProgressDialog.show(
+                this,
+                "正在拉取设备日志",
+                "正在请求手环准备完整 log 目录…",
+                progressBar,
+                "取消拉取",
+                UiStyle.contourGlow(this),
+                () -> BandLiveService.cancelDeviceLogExport("DEVICE_LOG_CANCELLED"));
         SessionLog.line(this, "UI_LOG_MODAL open build=" + BuildConfig.VERSION_CODE
                 + " view=" + progressBar.getClass().getName()
                 + " id=" + System.identityHashCode(progressBar));
-
-        progressDialog = new MaterialAlertDialogBuilder(this)
-                .setTitle("正在拉取设备日志")
-                .setView(content)
-                .setCancelable(false)
-                .setNegativeButton("取消拉取",
-                        (ignored, which) -> BandLiveService.cancelDeviceLogExport("DEVICE_LOG_CANCELLED"))
-                .create();
-        progressDialog.setCanceledOnTouchOutside(false);
-        progressDialog.setOnKeyListener((dialog, keyCode, event) -> keyCode == KeyEvent.KEYCODE_BACK);
-        progressDialog.show();
     }
 
     private void dismissProgressModal() {
-        android.app.Dialog dialog = progressDialog;
+        CouiProgressDialog dialog = progressDialog;
         progressDialog = null;
         progressBar = null;
-        progressStatus = null;
         determinateStarted = false;
-        if (dialog != null && dialog.isShowing()) dialog.dismiss();
+        if (dialog != null) dialog.dismiss();
     }
 
     private void setProgress(Integer percent) {

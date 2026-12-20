@@ -16,7 +16,11 @@ public final class HostVersionNoticeTest {
         assertTrue(HostVersionNotice.accepted(HostIdentity.HEALTH_PACKAGE, "6.9.40_f91e7bd_260930", 6_094_000L));
         assertTrue(HostVersionNotice.accepted(HostIdentity.HEALTH_PACKAGE, "6.11.7_78ab0dd_261113", 6_110_700L));
         assertTrue(HostVersionNotice.accepted(HostIdentity.HEALTH_PACKAGE,
+                "6.11.6_fa9790a_261111", 6_110_600L));
+        assertTrue(HostVersionNotice.accepted(HostIdentity.HEALTH_PACKAGE,
                 "6.11.11_ef2b993_261127", 6_111_100L));
+        assertTrue(HostVersionNotice.accepted(HostIdentity.HEALTH_PACKAGE,
+                "6.13.2_002f743_261208", 6_130_200L));
         assertTrue(HostVersionNotice.accepted(HostIdentity.DEVICES_PACKAGE, "17.4.10", 1_704_010L));
     }
 
@@ -32,6 +36,9 @@ public final class HostVersionNoticeTest {
         assertFalse(finger.contains(HostIdentity.DEVICES_PACKAGE));
         String message = HostVersionNotice.message(installed);
         assertTrue(message.contains("OPPO 健康 当前 7.0.0"));
+        assertTrue(message.contains("6.13.2"));
+        assertTrue(message.contains("以下版本经过真机验证"));
+        assertTrue(message.contains("通知、设备卡片和健康同步会更稳定"));
         assertTrue(message.contains("小米运动健康 当前 3.40.0"));
         assertFalse(message.contains("设备空间 当前"));
     }

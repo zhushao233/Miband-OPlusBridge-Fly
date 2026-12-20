@@ -41,7 +41,7 @@ class CouiConfirmDialog private constructor(
     private val activity: Activity,
     private val title: String,
     private val message: String,
-    private val dismissText: String,
+    private val dismissText: String?,
     private val confirmText: String,
     private val neutralText: String?,
     private val accentColor: Int,
@@ -116,10 +116,12 @@ class CouiConfirmDialog private constructor(
                             onDismissRequest = { finish(Outcome.DISMISS) },
                             title = title,
                             message = message,
-                            dismissAction = CouiDialogAction(
-                                text = dismissText,
-                                onClick = { finish(Outcome.DISMISS) },
-                            ),
+                            dismissAction = dismissText?.let { text ->
+                                CouiDialogAction(
+                                    text = text,
+                                    onClick = { finish(Outcome.DISMISS) },
+                                )
+                            },
                             neutralAction = neutralText?.let { text ->
                                 CouiDialogAction(
                                     text = text,
@@ -205,7 +207,7 @@ class CouiConfirmDialog private constructor(
             activity: Activity,
             title: String,
             message: String,
-            dismissText: String,
+            dismissText: String?,
             confirmText: String,
             accentColor: Int,
             contourGlowEnabled: Boolean,
@@ -221,7 +223,7 @@ class CouiConfirmDialog private constructor(
             activity: Activity,
             title: String,
             message: String,
-            dismissText: String,
+            dismissText: String?,
             confirmText: String,
             neutralText: String?,
             accentColor: Int,

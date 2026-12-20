@@ -2577,13 +2577,16 @@ public final class MainActivity extends AppCompatActivity {
         SharedPreferences prefs = getSharedPreferences("host-version-notice", MODE_PRIVATE);
         if (finger.equals(prefs.getString("dismissed", ""))) return;
         versionPromptShown = true;
-        new MaterialAlertDialogBuilder(this)
-                .setTitle("建议使用实测版本")
-                .setMessage(HostVersionNotice.message(installed))
-                .setCancelable(true)
-                .setPositiveButton("好的", (dialog, which) -> prefs.edit().putString("dismissed", finger).apply())
-                .setOnCancelListener(dialog -> prefs.edit().putString("dismissed", finger).apply())
-                .show();
+        Runnable dismissNotice = () -> prefs.edit().putString("dismissed", finger).apply();
+        CouiConfirmDialog.show(this,
+                "建议使用实测版本",
+                HostVersionNotice.message(installed),
+                null,
+                "好的",
+                color(R.color.accent),
+                UiStyle.contourGlow(this),
+                dismissNotice,
+                dismissNotice);
     }
 
     // ---- root ----

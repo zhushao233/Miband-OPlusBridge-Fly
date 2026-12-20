@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -56,6 +57,7 @@ fun Dialog(
     dark: Boolean = CouiTheme.isDark,
     title: String? = null,
     message: String? = null,
+    messageTextAlign: TextAlign? = null,
     dismissAction: CouiDialogAction? = null,
     neutralAction: CouiDialogAction? = null,
     placement: CouiDialogPlacement = CouiDialogPlacement.Bottom,
@@ -88,7 +90,8 @@ fun Dialog(
                         .padding(top = if (title.isNullOrEmpty() && !tall) CouiDialogDefaults.messageTopWithoutTitle else 0.dp,
                             bottom = if (title.isNullOrEmpty() && !tall) CouiDialogDefaults.messageBottomWithoutTitle
                                 else CouiDialogDefaults.messageBottom),
-                    onLineCount = { if (messageLines != it) messageLines = it })
+                    onLineCount = { if (messageLines != it) messageLines = it },
+                    textAlign = messageTextAlign)
                 content()
             }
             DialogActions(confirmAction, dismissAction, neutralAction, colors, dark, material != null) {
