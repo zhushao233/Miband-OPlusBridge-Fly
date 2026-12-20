@@ -35,7 +35,7 @@ android {
         minSdk 36
         targetSdk 36
         versionCode 148
-        versionName '1.16.1'
+        versionName '1.16.7'
         buildConfigField 'long', 'BETA_EXPIRES_AT_MS', "${betaExpiresAtMs}L"
         // LSPosed auto hot reload only fires when the installed versionCode changes.
         // For a dev loop: ./gradlew :app:assembleDebug -PhotReloadVersionCode=<higher number>
