@@ -37,8 +37,14 @@ public final class MyDevicesHook {
     private static final String PACKAGE = "io.github.zhushao233.mibandoplusbridge.fly";
     private static final String MANAGER = "com.heytap.mydevices.core.config.DeviceAppConfigManager";
     private static final String APP_AGENT = "com.heytap.mydevices.core.agent.AppAgentManager";
+    private static final String DEVICE_CARD_HOME =
+            "com.oplus.mydevices.deviceui.devicecard.DeviceCardHomeActivity";
+    private static final String CONTROL_CENTER_MANAGER =
+            "com.heytap.mydevices.core.controlcenter.ControlCenterManager";
     private static final String CARRIED_OBSERVER = "mydevices.cardObserver";
     private static final String CARRIED_CARD = "mydevices.cardId";
+    private static final java.util.Set<String> LIST_HOOK_FAILURES =
+            java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
     private static volatile ObserverSession active;
     private static volatile Object agentInstance;
     private static Runnable ensureObserverTick;
@@ -58,6 +64,8 @@ public final class MyDevicesHook {
         hookPlaceholderIcon(context, hostLoader);
         hookCardIcon(context, hostLoader);
         hookCardPicture(context, hostLoader);
+        hookDeviceCardList(context, hostLoader);
+        hookControlCenterCards(context, hostLoader);
         if (!"com.heytap.mydevices".equals(process)) return;
         Class<?> deviceApp = Class.forName("com.oplus.mydevices.domain.entities.config.DeviceApp", false, hostLoader);
         Class<?> deletion = Class.forName("com.oplus.mydevices.domain.entities.config.DelDeviceMethod", false, hostLoader);
@@ -531,6 +539,129 @@ public final class MyDevicesHook {
         } catch (Throwable failure) {
             HookRuntime.log("SPACE_PICTURE_HOOK_UNAVAILABLE " + failure.getClass().getSimpleName());
         }
+    }
+
+    private static void hookDeviceCardList(Context context, ClassLoader loader) {
+        try {
+            Class<?> activity = Class.forName(DEVICE_CARD_HOME, false, loader);
+            Method target = method(activity, "s1", List.class, boolean.class, boolean.class);
+            if (target != null && Modifier.isStatic(target.getModifiers())) target = null;
+            if (target == null) target = findDeviceCardListMethod(activity);
+            if (target == null) {
+                logListFailureOnce("DEVICE_CARD_LIST_HOOK_UNAVAILABLE", null);
+                return;
+            }
+            XposedBridge.hookMethod(target, new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.args == null || param.args.length == 0
+                            || !(param.args[0] instanceof List<?> items)) return;
+                    try {
+                        param.args[0] = dedupeCards(context, items);
+                    } catch (Throwable failure) {
+                        logListFailureOnce("DEVICE_CARD_LIST_DEDUPE_FAILED", failure);
+                    }
+                }
+            });
+        } catch (Throwable failure) {
+            logListFailureOnce("DEVICE_CARD_LIST_HOOK_UNAVAILABLE", failure);
+        }
+    }
+
+    private static Method findDeviceCardListMethod(Class<?> activity) {
+        Method found = null;
+        for (Method candidate : activity.getDeclaredMethods()) {
+            if (Modifier.isStatic(candidate.getModifiers())) continue;
+            Class<?>[] params = candidate.getParameterTypes();
+            if (params.length != 3 || params[0] != List.class
+                    || params[1] != boolean.class || params[2] != boolean.class) continue;
+            if (found != null) return null;
+            found = candidate;
+        }
+        return found;
+    }
+
+    private static void hookControlCenterCards(Context context, ClassLoader loader) {
+        try {
+            Class<?> manager = Class.forName(CONTROL_CENTER_MANAGER, false, loader);
+            Method target = null;
+            int matches = 0;
+            for (Method candidate : manager.getDeclaredMethods()) {
+                if (Modifier.isStatic(candidate.getModifiers())) continue;
+                if (candidate.getParameterCount() != 0) continue;
+                if (!List.class.isAssignableFrom(candidate.getReturnType())) continue;
+                target = candidate;
+                matches++;
+            }
+            if (matches != 1 || target == null) {
+                logListFailureOnce("CONTROL_CENTER_LIST_HOOK_UNAVAILABLE", null);
+                return;
+            }
+            XposedBridge.hookMethod(target, new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    if (param.hasThrowable() || !(param.getResult() instanceof List<?> items)) return;
+                    try {
+                        param.setResult(dedupeCards(context, items));
+                    } catch (Throwable failure) {
+                        logListFailureOnce("CONTROL_CENTER_LIST_DEDUPE_FAILED", failure);
+                    }
+                }
+            });
+        } catch (Throwable failure) {
+            logListFailureOnce("CONTROL_CENTER_LIST_HOOK_UNAVAILABLE", failure);
+        }
+    }
+
+    private static <T> List<T> dedupeCards(Context context, List<T> items) {
+        if (items == null || items.isEmpty()) return new ArrayList<>();
+        DeviceCardDedupe.Band band = new DeviceCardDedupe.Band("", "", "", "");
+        try {
+            android.os.Bundle display = context.getContentResolver().call(
+                    DeviceCardProvider.URI, "bandDisplay", null, null);
+            if (display != null && display.getBoolean("registered", false)) {
+                band = new DeviceCardDedupe.Band(
+                        display.getString("deviceId", ""),
+                        display.getString("mac", ""),
+                        display.getString("name", ""),
+                        display.getString("modelId", ""));
+            }
+        } catch (Throwable failure) {
+            logListFailureOnce("DEVICE_CARD_DEDUPE_PROVIDER_UNAVAILABLE", failure);
+        }
+        DeviceCardDedupe.Band identity = band;
+        return DeviceCardDedupe.dedupe(items, identity,
+                item -> cardOf(item, identity.deviceId()));
+    }
+
+    private static DeviceCardDedupe.Card cardOf(Object item, String bandId) {
+        if (item == null) return null;
+        String pkg = getter(item, "getDeviceAppPackage", "getPackageName");
+        String id = getter(item, "getMyDeviceId", "getDeviceId", "getId");
+        String mac = getter(item, "getMacAddress", "getMac", "getDeviceMac", "getMacAddr");
+        String name = getter(item, "getDeviceName", "getName");
+        String model = getter(item, "getModelId");
+        boolean bridge = PACKAGE.equals(pkg)
+                || (!id.isEmpty() && id.startsWith("miband11_"))
+                || (!id.isEmpty() && bandId != null && !bandId.isEmpty() && id.equals(bandId));
+        return new DeviceCardDedupe.Card(bridge, id, mac, name, model);
+    }
+
+    private static String getter(Object target, String... names) {
+        for (String name : names) {
+            try {
+                Object value = XposedHelpers.callMethod(target, name);
+                if (value == null) continue;
+                String text = String.valueOf(value);
+                if (!text.isEmpty() && !"null".equals(text)) return text;
+            } catch (Throwable ignored) {
+            }
+        }
+        return "";
+    }
+
+    private static void logListFailureOnce(String token, Throwable failure) {
+        if (!LIST_HOOK_FAILURES.add(token)) return;
+        if (failure == null) HookRuntime.log(token);
+        else HookRuntime.log(token, failure);
     }
 
     static final long PICTURE_CACHE_TTL_MS = 30_000L;

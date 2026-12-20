@@ -897,7 +897,7 @@ public final class OHealthDeviceHook {
                     for (Object controller : liveControllers()) {
                         project(controller, loader, previous, true);
                     }
-                    worker.post(() -> dropDuplicateSpaceCard(loader));
+                    worker.post(() -> syncHealthCard(loader));
                 }
             });
             // The first provider call often races process start. A miss used to leave the device tab empty.
@@ -2457,6 +2457,8 @@ public final class OHealthDeviceHook {
                 if (param.args.length == 0 || !duplicateSpaceCard(param.args[0])) return;
                 Bundle shown = liveSnapshot();
                 if (shown != null) patchSdkDevice(param.args[0], shown);
+                Handler target = worker;
+                if (target != null) target.post(() -> syncHealthCard(loader));
             }
         };
         int hooked = 0;
@@ -2493,83 +2495,31 @@ public final class OHealthDeviceHook {
         HookRuntime.log(hooked == 0 ? "DEVICE_SPACE_GUARD_UNAVAILABLE" : "DEVICE_SPACE_GUARD " + hooked);
     }
 
-    private static volatile Boolean yielded;
     private static volatile Object spaceRepository;
     private static int pushedBattery = Integer.MIN_VALUE;
     private static boolean pushedConnected;
     private static String pushedImage = "";
 
-    /** A missing Health row must stay missing this long before the bridge card comes back. */
-    private static final long YIELD_SETTLE_MS = 30_000L;
-    private static long absentSinceMs;
-
     /**
-     * Hide the bridge card only while Health's own device-space row is still there.
-     * Only the main process decides. Health's other processes and a provider that is still
-     * starting see no row for a moment, and each of those used to bring the second card back.
+     * Keep Health's own device-space card in sync with the bridge and remove duplicate Health rows.
+     * The bridge card stays published; MyDevices final-list hooks decide which card is rendered.
      */
-    private static void dropDuplicateSpaceCard(ClassLoader loader) {
+    private static void syncHealthCard(ClassLoader loader) {
         Bundle shown = snapshot;
         if (shown == null || hostContext == null) return;
         if (!"com.heytap.health".equals(android.app.Application.getProcessName())) return;
         boolean registered = shown.getBoolean("registered", false);
         String mac = shown.getString("mac", "");
-        Boolean found = registered && !mac.isBlank() ? healthCardPresent(mac) : Boolean.FALSE;
-        if (found == null) {
-            if (registered && !mac.isBlank()) scheduleSpaceRefresh(loader, 3_000L);
+        if (!registered || mac == null || mac.isBlank()) {
+            pushedBattery = Integer.MIN_VALUE;
             return;
         }
-        boolean present = found;
-        boolean refreshed = true;
-        if (present) {
-            absentSinceMs = 0;
-            refreshed = refreshHealthCard(loader, mac, shown);
-        } else {
+        Boolean found = healthCardPresent(mac);
+        if (Boolean.TRUE.equals(found)) {
+            refreshHealthCard(loader, mac, shown);
+        } else if (Boolean.FALSE.equals(found)) {
             pushedBattery = Integer.MIN_VALUE;
-            if (registered) {
-                long now = android.os.SystemClock.elapsedRealtime();
-                if (absentSinceMs == 0) absentSinceMs = now;
-                long waited = now - absentSinceMs;
-                if (waited < YIELD_SETTLE_MS) {
-                    Handler again = worker;
-                    if (again != null) again.postDelayed(() -> dropDuplicateSpaceCard(loader),
-                            YIELD_SETTLE_MS - waited + 500);
-                    return;
-                }
-            }
         }
-        // While Health's row is listed, the bridge card steps aside so the band shows once.
-        // When that row goes away, the bridge card comes back and keeps the band in device space.
-        if (yielded == null || yielded != present) {
-            yielded = present;
-            try {
-                Bundle extras = new Bundle();
-                extras.putBoolean("yield", present);
-                hostContext.getContentResolver().call(DeviceCardProvider.URI, "spaceYield", null, extras);
-                HookRuntime.log(present ? "DEVICE_SPACE_YIELD" : "DEVICE_SPACE_RESTORE");
-            } catch (Throwable failure) {
-                HookRuntime.log("DEVICE_SPACE_YIELD_UNAVAILABLE "
-                        + failure.getClass().getSimpleName());
-            }
-        }
-        if (present && !refreshed) {
-            scheduleSpaceRefresh(loader, 3_000L);
-        }
-    }
-
-    private static Runnable spaceRefreshTick;
-    private static int spaceRefreshRetries;
-
-    private static void scheduleSpaceRefresh(ClassLoader loader, long delayMs) {
-        Handler target = worker;
-        if (target == null) return;
-        if (spaceRefreshRetries >= 20) return;
-        spaceRefreshRetries++;
-        if (spaceRefreshTick == null) {
-            spaceRefreshTick = () -> dropDuplicateSpaceCard(loader);
-        }
-        target.removeCallbacks(spaceRefreshTick);
-        target.postDelayed(spaceRefreshTick, delayMs);
     }
 
     /** True or false when Health's provider answered; null when it gave no cursor or failed. */
@@ -2618,7 +2568,6 @@ public final class OHealthDeviceHook {
             pushedBattery = battery;
             pushedConnected = connected;
             pushedImage = image;
-            spaceRefreshRetries = 0;
             return true;
         } catch (Throwable failure) {
             HookRuntime.log("DEVICE_SPACE_REFRESH_UNAVAILABLE "

@@ -4,7 +4,6 @@ package io.github.zhushao233.mibandoplusbridge.fly.integration;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
@@ -99,11 +98,9 @@ public final class DeviceCardProvider extends ContentProvider {
         MatrixCursor result = new MatrixCursor(requested, 1);
         result.setNotificationUri(getContext().getContentResolver(), URI);
         var state = state();
-        if (!state.getBoolean("registered", false)) return result;
-        // When Health already placed this band in device space, the bridge row stays out.
-        if (spaceYielded()) return result;
+        boolean registered = state.getBoolean("registered", false);
         String deviceId = state.getString("deviceId", "");
-        if (deviceId == null || deviceId.isBlank()) return result;
+        if (!DeviceCardAccess.bridgeCardPublished(registered, deviceId)) return result;
         String mac = state.getString("mac", "");
         if (key != null) {
             String actual = switch (key) {
@@ -177,15 +174,6 @@ public final class DeviceCardProvider extends ContentProvider {
                 .put("autoSwitch", false)
                 .put("revision", state.getLong("revision", 0));
         return data;
-    }
-
-    private boolean spaceYielded() {
-        try {
-            return io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs.open(getContext(), "space-card")
-                    .getBoolean("yield", false);
-        } catch (RuntimeException ignored) {
-            return false;
-        }
     }
 
     private static String spaceIcon(io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs state) {
@@ -266,17 +254,7 @@ public final class DeviceCardProvider extends ContentProvider {
         }
         if ("spaceYield".equals(method)) {
             requireSyncCaller();
-            boolean yield = extras != null && extras.getBoolean("yield");
-            long identity = Binder.clearCallingIdentity();
-            try {
-                var space = io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs.open(getContext(), "space-card");
-                if (space.getBoolean("yield", false) == yield) return Bundle.EMPTY;
-                space.edit().putBoolean("yield", yield).commit();
-                getContext().getContentResolver().notifyChange(URI, null);
-                return Bundle.EMPTY;
-            } finally {
-                Binder.restoreCallingIdentity(identity);
-            }
+            return Bundle.EMPTY;
         }
         requireReader();
         if (!"bandDisplay".equals(method)) throw new SecurityException("DEVICE_CARD_READ_ONLY");

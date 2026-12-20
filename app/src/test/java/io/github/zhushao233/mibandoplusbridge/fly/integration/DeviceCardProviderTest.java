@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package io.github.zhushao233.mibandoplusbridge.fly.integration;
 
+import java.lang.reflect.Method;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
@@ -19,4 +20,17 @@ public final class DeviceCardProviderTest {
         assertFalse(DeviceCardAccess.readerAllowed(-1, self, -1, -1));
     }
 
+    @Test public void bridgeCardIsPublishedFromBindingAlone() {
+        assertTrue(DeviceCardAccess.bridgeCardPublished(true, "device-1"));
+        assertFalse(DeviceCardAccess.bridgeCardPublished(false, "device-1"));
+        assertFalse(DeviceCardAccess.bridgeCardPublished(true, ""));
+        assertFalse(DeviceCardAccess.bridgeCardPublished(true, " "));
+        assertFalse(DeviceCardAccess.bridgeCardPublished(true, null));
+    }
+
+    @Test public void legacySpaceYieldGateIsRemoved() {
+        for (Method method : DeviceCardProvider.class.getDeclaredMethods()) {
+            assertNotEquals("spaceYielded", method.getName());
+        }
+    }
 }

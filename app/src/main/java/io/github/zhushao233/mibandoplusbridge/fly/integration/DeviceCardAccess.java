@@ -15,4 +15,9 @@ final class DeviceCardAccess {
         }
         return false;
     }
+
+    /** The bridge row is published from the binding alone; legacy {@code space-card.yield} is ignored. */
+    static boolean bridgeCardPublished(boolean registered, String deviceId) {
+        return registered && deviceId != null && !deviceId.isBlank();
+    }
 }
