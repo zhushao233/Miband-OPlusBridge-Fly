@@ -17,8 +17,15 @@ LSP仓库: https://github.com/Xposed-Modules-Repo/io.github.zhushao233.mibandopl
 
 ## 社区
 
-- Telegram 频道（版本发布与通知）：[OplusBridge_Fly_Channel](https://t.me/OplusBridge_Fly_Channel)
-- Telegram 交流群（使用与开发讨论）：[OPlusBridge_Fly](https://t.me/OPlusBridge_Fly)
+ **Telegram 频道:**
+ [OplusBridge_Fly_Channel](https://t.me/OplusBridge_Fly_Channel)
+ 
+**Telegram 交流群:**
+ [OPlusBridge_Fly](https://t.me/OPlusBridge_Fly)
+
+**QQ 群:**
+[点击加入群聊](https://qm.qq.com/q/gCWCvDEYZW) (群号:338231878)
+
 
 ## 功能
 
