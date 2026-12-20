@@ -21,6 +21,7 @@ import io.github.zhushao233.mibandoplusbridge.fly.integration.HostNotifyProvider
 import io.github.zhushao233.mibandoplusbridge.fly.notify.FindPhone;
 import io.github.zhushao233.mibandoplusbridge.fly.notify.FindWatch;
 import java.util.ArrayList;
+import java.util.List;
 
 /** Band find-phone uses OHealth's ring. The device-page find row rings this band. */
 public final class OHealthFindPhoneHook {
@@ -48,6 +49,7 @@ public final class OHealthFindPhoneHook {
     private static final int FIND_WATCH_STATUS_IDLE = 1;
     private static final int FIND_WATCH_STATUS_RINGING = 2;
     private static final int MORE_SETTINGS_FIND_TYPE = 34;
+    private static final int MORE_SETTINGS_WEATHER_TYPE = 32;
     private static final int MORE_SETTINGS_UNBIND_TYPE = 17;
     private static final long RING_PULSE_MS = 1_000;
     private static final long RING_LIMIT_MS = 60_000;
@@ -239,23 +241,30 @@ public final class OHealthFindPhoneHook {
             ArrayList<Object> items =
                     (ArrayList<Object>) XposedHelpers.getObjectField(adapter, "k");
             if (items == null) return;
-            for (Object item : items) {
-                if (settingsType(item) == MORE_SETTINGS_FIND_TYPE) return;
-            }
+            List<Integer> types = new ArrayList<>(items.size());
+            for (Object item : items) types.add(settingsType(item));
+            int insert = settingsRowInsertIndex(types);
+            if (insert < 0) return;
             Object row = newSettingsRow(loader, MORE_SETTINGS_FIND_TYPE);
-            int insert = items.size();
-            for (int i = 0; i < items.size(); i++) {
-                if (settingsType(items.get(i)) == MORE_SETTINGS_UNBIND_TYPE) {
-                    insert = i;
-                    break;
-                }
-            }
             items.add(insert, row);
             XposedHelpers.callMethod(adapter, "notifyDataSetChanged");
             HookRuntime.log("OHEALTH_FIND_SETTINGS_ROW");
         } catch (Throwable unavailable) {
             HookRuntime.log("OHEALTH_FIND_SETTINGS_ROW_UNAVAILABLE");
         }
+    }
+
+    static int settingsRowInsertIndex(List<Integer> types) {
+        int weather = -1;
+        int unbind = -1;
+        for (int i = 0; i < types.size(); i++) {
+            int type = types.get(i);
+            if (type == MORE_SETTINGS_FIND_TYPE) return -1;
+            if (type == MORE_SETTINGS_WEATHER_TYPE && weather < 0) weather = i;
+            if (type == MORE_SETTINGS_UNBIND_TYPE && unbind < 0) unbind = i;
+        }
+        if (weather >= 0) return weather + 1;
+        return unbind >= 0 ? unbind : types.size();
     }
 
     private static Object newSettingsRow(ClassLoader loader, int type) throws Exception {
