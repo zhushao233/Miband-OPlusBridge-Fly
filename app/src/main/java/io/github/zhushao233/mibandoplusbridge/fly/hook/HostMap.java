@@ -35,7 +35,7 @@ public final class HostMap {
         void finished(boolean ok, File json, String error);
     }
 
-    private static final int SCHEMA = 3;
+    private static final int SCHEMA = 5;
     private static final Set<String> WRITE_ROLES = Set.of(
             HostAnchorResolver.HEALTH_IMPORT,
             HostAnchorResolver.SLEEP_DELETE,
@@ -75,6 +75,7 @@ public final class HostMap {
                     "host-map-" + pkg.getLongVersionCode() + ".json");
             if (!cache.isFile()) return;
             JSONObject json = new JSONObject(read(cache));
+            if (json.optInt("schema", 0) != SCHEMA) return;
             if (!HEALTH_PACKAGE.equals(json.optString("hostPackage"))) return;
             if (pkg.getLongVersionCode() != json.optLong("versionCode", -1)) return;
             Map<String, HostAnchorResolver.Anchor> parsed = parseAnchors(json);

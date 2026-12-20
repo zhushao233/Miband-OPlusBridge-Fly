@@ -130,11 +130,12 @@ public final class OHealthDeviceHook {
                     listArgsIndex = 1;
                 }
             }
-            Class<?> event = firstClass(loader, "com.heytap.health.device.flexadapter.refresh.EventType", "lq.e");
+            Class<?> event = firstClass(loader,
+                    "com.heytap.health.device.flexadapter.refresh.EventType", "lq.e", "an.e");
             if (event != null) refreshMethod = matchMethod(controller, new Class<?>[]{event}, void.class);
             disableMethod = matchMethod(controller, new Class<?>[]{info}, boolean.class);
             connectMethod = matchMethod(controller, new Class<?>[]{info, String.class}, void.class);
-            resetMethod = namedMethod(controller, void.class, "resetCurrSelectMac", "L");
+            resetMethod = namedMethod(controller, void.class, "resetCurrSelectMac", "M", "L");
             String anchors = "OHEALTH_DEVICE_ANCHORS list=" + (listMethod == null ? "-" : listMethod.getName())
                     + " args=" + listArgsIndex
                     + " refresh=" + (refreshMethod == null ? "-" : refreshMethod.getName())
@@ -193,6 +194,34 @@ public final class OHealthDeviceHook {
         } catch (Throwable missing) {
             return false;
         }
+    }
+
+    private static boolean hasClass(ClassLoader loader, String className) {
+        try {
+            XposedHelpers.findClass(className, loader);
+            return true;
+        } catch (Throwable unavailable) {
+            return false;
+        }
+    }
+
+    private static boolean hookMethodIfPresent(ClassLoader loader, String className,
+            String method, XC_MethodHook hook) {
+        try {
+            Class<?> owner = XposedHelpers.findClass(className, loader);
+            XposedHelpers.findAndHookMethod(owner, method, hook);
+            return true;
+        } catch (Throwable unavailable) {
+            return false;
+        }
+    }
+
+    private static boolean renamedRoomHolder(String className) {
+        return "jg0.k".equals(className) || "cd0.l".equals(className);
+    }
+
+    private static boolean renamedInterceptWorker(String className) {
+        return "gg0.b".equals(className) || "zc0.b".equals(className);
     }
 
     private static void hookDeviceList(ClassLoader loader) throws Exception {
@@ -337,10 +366,23 @@ public final class OHealthDeviceHook {
                 XposedBridge.hookAllMethods(manager, "removeBond", guard);
                 return;
             }
-            Class<?> manager6117 = XposedHelpers.findClass(
-                    "com.heytap.health.devicemanager.client.impl.d", loader);
-            XposedHelpers.findAndHookMethod(manager6117, "B",
-                    String.class, String.class, String.class, guard);
+            Class<?> modern = firstClass(loader,
+                    "com.heytap.health.devicemanager.client.impl.c");
+            if (modern != null) {
+                try {
+                    XposedHelpers.findAndHookMethod(modern, "A",
+                            String.class, String.class, String.class, guard);
+                    return;
+                } catch (Throwable missing) { }
+            }
+            Class<?> manager6117 = firstClass(loader,
+                    "com.heytap.health.devicemanager.client.impl.d");
+            if (manager6117 != null) {
+                XposedHelpers.findAndHookMethod(manager6117, "B",
+                        String.class, String.class, String.class, guard);
+                return;
+            }
+            throw new ClassNotFoundException("BondGuardManager");
         });
     }
 
@@ -368,7 +410,7 @@ public final class OHealthDeviceHook {
         try {
             Class<?> model = XposedHelpers.findClass(
                     "com.heytap.health.linkage.ui.DeviceDetailsViewModel", loader);
-            XposedBridge.hookAllMethods(model, "parseImage", new XC_MethodHook() {
+            java.util.List<?> parseHooks = XposedBridge.hookAllMethods(model, "parseImage", new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     if (param.args == null || param.args.length != 4) return;
                     String uri = imageUri();
@@ -389,7 +431,7 @@ public final class OHealthDeviceHook {
                     param.setResult(null);
                 }
             });
-            HookRuntime.log("OHEALTH_DEVICE_IMAGE_HOOK parseImage");
+            if (!parseHooks.isEmpty()) HookRuntime.log("OHEALTH_DEVICE_IMAGE_HOOK parseImage");
         } catch (Throwable failure) {
             HookRuntime.log("OHEALTH_DEVICE_IMAGE_HOOK_UNAVAILABLE parseImage "
                     + failure.getClass().getSimpleName());
@@ -448,7 +490,8 @@ public final class OHealthDeviceHook {
     private static void hookPageImage(ClassLoader loader) throws Exception {
         Class<?> model = XposedHelpers.findClass(
                 "com.heytap.health.linkage.ui.DeviceDetailsViewModel", loader);
-        Class<?> bean = XposedHelpers.findClass("jz.a0", loader);
+        Class<?> bean = firstClass(loader, "jz.a0", "zv.a0");
+        if (bean == null) throw new ClassNotFoundException("DeviceImageBean");
         int hooked = 0;
         for (Method method : model.getDeclaredMethods()) {
             Class<?>[] params = method.getParameterTypes();
@@ -685,6 +728,11 @@ public final class OHealthDeviceHook {
     }
 
     private static String accountSsoid(ClassLoader loader) {
+        OHealthAccountBridge bridge = OHealthAccountBridge.resolve(loader);
+        String direct = bridge.readSsoid();
+        if (direct != null && !direct.isBlank() && !"null".equals(direct)) {
+            return direct;
+        }
         try {
             Class<?> accounts = Class.forName("com.heytap.health.account.AccountHelper", false, loader);
             Object manager = accounts.getMethod("getAccountManager").invoke(null);
@@ -700,13 +748,49 @@ public final class OHealthDeviceHook {
     }
 
     private static void saveBoundDevice(ClassLoader loader, Object info) throws Exception {
+        Class<?> serviceApi = firstClass(loader,
+                "com.heytap.health.devicemanager.api.DMLocalDeviceManagerApi");
+        if (serviceApi != null) {
+            try {
+                Class<?> router = XposedHelpers.findClass("s7.b", loader);
+                String path = String.valueOf(XposedHelpers.getStaticObjectField(
+                        serviceApi, "SERVICE_DB_DEVICE"));
+                Object service = router.getMethod("g", String.class).invoke(null, path);
+                if (service != null) {
+                    try {
+                        service.getClass().getMethod("H6", info.getClass()).invoke(service, info);
+                        return;
+                    } catch (NoSuchMethodException renamed) {
+                        for (Method method : methods(service.getClass())) {
+                            if (method.getParameterCount() == 1
+                                    && method.getParameterTypes()[0].isInstance(info)
+                                    && method.getReturnType() == void.class) {
+                                method.invoke(service, info);
+                                return;
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) { }
+        }
         try {
-            Class<?> local = Class.forName(
-                    "com.heytap.health.devicemanagerimpl.processor.DMLocalDeviceManager", false, loader);
-            Object instance = local.getField("INSTANCE").get(null);
-            local.getMethod("saveUserBoundDevice", info.getClass()).invoke(instance, info);
-            return;
-        } catch (ClassNotFoundException renamed) { }
+            Class<?> local = firstClass(loader,
+                    "com.heytap.health.devicemanagerimpl.processor.DMLocalDeviceManager");
+            if (local != null) {
+                Object instance = local.getField("INSTANCE").get(null);
+                local.getMethod("saveUserBoundDevice", info.getClass()).invoke(instance, info);
+                return;
+            }
+        } catch (NoSuchFieldException | NoSuchMethodException renamed) { }
+        try {
+            Class<?> store = firstClass(loader,
+                    "com.heytap.health.devicemanagerimpl.processor.m");
+            if (store != null) {
+                Object instance = store.getField("INSTANCE").get(null);
+                store.getMethod("h", info.getClass()).invoke(instance, info);
+                return;
+            }
+        } catch (NoSuchFieldException | NoSuchMethodException renamed) { }
         Class<?> local = Class.forName(
                 "com.heytap.health.devicemanagerimpl.processor.o", false, loader);
         Object instance = local.getField("INSTANCE").get(null);
@@ -721,15 +805,34 @@ public final class OHealthDeviceHook {
         try {
             Object thirdParty = callFirst(manager, "getThirdpartySelectMac", "i");
             if (io.github.zhushao233.mibandoplusbridge.fly.data.MacIds.same(mac, String.valueOf(thirdParty))) return true;
-            if (allRole == null) return false;
-            Object active;
+        } catch (Throwable ignored) { }
+        if (allRole != null) {
             try {
-                active = XposedHelpers.callMethod(manager, "getCurrActiveMacByRole", allRole);
+                Object active = XposedHelpers.callMethod(manager, "getCurrActiveMacByRole", allRole);
+                if (io.github.zhushao233.mibandoplusbridge.fly.data.MacIds.same(mac, String.valueOf(active))) return true;
             } catch (Throwable renamed) {
-                active = XposedHelpers.callMethod(manager, "u", allRole);
+                try {
+                    Object active = XposedHelpers.callMethod(manager, "u", allRole);
+                    if (io.github.zhushao233.mibandoplusbridge.fly.data.MacIds.same(mac, String.valueOf(active))) return true;
+                } catch (Throwable unavailable) { }
             }
-            return io.github.zhushao233.mibandoplusbridge.fly.data.MacIds.same(mac, String.valueOf(active));
-        } catch (Throwable unavailable) { return false; }
+        }
+        for (String name : new String[]{"h", "getCurrActiveMac", "getCurrentConnectId"}) {
+            try {
+                Object active = XposedHelpers.callMethod(manager, name);
+                if (io.github.zhushao233.mibandoplusbridge.fly.data.MacIds.same(mac, String.valueOf(active))) return true;
+            } catch (Throwable unavailable) { }
+        }
+        for (String name : new String[]{"g", "B"}) {
+            try {
+                Object info = XposedHelpers.callMethod(manager, name);
+                if (info != null && io.github.zhushao233.mibandoplusbridge.fly.data.MacIds.same(
+                        mac, String.valueOf(XposedHelpers.callMethod(info, "getMac")))) {
+                    return true;
+                }
+            } catch (Throwable unavailable) { }
+        }
+        return false;
     }
 
     private static Object callFirst(Object target, String primary, String fallback) {
@@ -1036,17 +1139,15 @@ public final class OHealthDeviceHook {
             Object data = XposedHelpers.getObjectField(row, "a");
             Class<?> info = XposedHelpers.findClass(INFO, loader);
             if (info.isInstance(data)) return data;
+            Class<?> modern = firstClass(loader, "sn.a", "sn.c");
+            if (modern != null && modern.isInstance(row) && data != null) return data;
         } catch (Throwable renamed) { }
         return null;
     }
 
     private static Object newRow(ClassLoader loader, Object info) throws Exception {
-        Class<?> row;
-        try {
-            row = XposedHelpers.findClass(WEARABLE, loader);
-        } catch (Throwable renamed) {
-            row = XposedHelpers.findClass("dr.c", loader);
-        }
+        Class<?> row = firstClass(loader, WEARABLE, "sn.c", "dr.c");
+        if (row == null) throw new ClassNotFoundException("DeviceRow");
         return XposedHelpers.newInstance(row, info);
     }
 
@@ -1253,7 +1354,7 @@ public final class OHealthDeviceHook {
     /** Discover wearable rows from BaseWearableItem. Names are matched after the scan. */
     private static void installDevicePages(ClassLoader loader) {
         Class<?> eventType = firstClass(loader,
-                "com.heytap.health.device.flexadapter.refresh.EventType", "lq.e");
+                "com.heytap.health.device.flexadapter.refresh.EventType", "lq.e", "an.e");
         List<String> items = wearableItemNames(loader);
         boolean renamed = items.isEmpty();
         if (renamed) {
@@ -1261,13 +1362,16 @@ public final class OHealthDeviceHook {
             HookRuntime.log("OHEALTH_WEARABLE_SCAN class=" + items.size());
             if (items.isEmpty()) {
                 items = new ArrayList<>();
-                for (String name : HIDE_ITEMS) items.add(WEARABLE_ITEM + name);
+                for (String name : HIDE_ITEMS) {
+                    String className = WEARABLE_ITEM + name;
+                    if (hasClass(loader, className)) items.add(className);
+                }
                 for (String name : NATIVE_PAGES.keySet()) items.add(WEARABLE_ITEM + name);
             }
         }
         for (String name : HIDE_ITEMS) {
             String className = WEARABLE_ITEM + name;
-            if (!items.contains(className)) items.add(className);
+            if (!items.contains(className) && hasClass(loader, className)) items.add(className);
         }
         for (String className : items) {
             String simple = className.substring(className.lastIndexOf('.') + 1);
@@ -1318,7 +1422,8 @@ public final class OHealthDeviceHook {
     private static final Set<Integer> HIDDEN_ITEM_TYPES = Set.of(7, 30, 32, 40, 82);
 
     private static void hookRowTypes(ClassLoader loader, List<String> names) throws Exception {
-        Class<?> rowApi = XposedHelpers.findClass("iq.h", loader);
+        Class<?> rowApi = firstClass(loader, "iq.h", "xm.g");
+        if (rowApi == null) throw new ClassNotFoundException("DeviceRow");
         XC_MethodHook bind = new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 hideRow(param.thisObject, param.args.length > 0 ? param.args[0] : null);
@@ -1355,10 +1460,24 @@ public final class OHealthDeviceHook {
                 continue;
             }
             for (Method method : type.getDeclaredMethods()) {
+                if (Modifier.isAbstract(method.getModifiers())) continue;
                 Class<?>[] params = method.getParameterTypes();
                 if (params.length == 0 || !android.view.View.class.isAssignableFrom(params[0])) continue;
+                try {
+                    XposedBridge.hookMethod(method, bind);
+                    hooked++;
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        for (Method method : methods(rowApi)) {
+            if (Modifier.isAbstract(method.getModifiers())) continue;
+            Class<?>[] params = method.getParameterTypes();
+            if (params.length != 1 || !android.view.View.class.isAssignableFrom(params[0])) continue;
+            try {
                 XposedBridge.hookMethod(method, bind);
                 hooked++;
+            } catch (Throwable ignored) {
             }
         }
         for (String name : names) {
@@ -1370,23 +1489,64 @@ public final class OHealthDeviceHook {
             }
             if (!rowApi.isAssignableFrom(row) || Modifier.isAbstract(row.getModifiers())) continue;
             for (Method method : row.getDeclaredMethods()) {
+                if (Modifier.isAbstract(method.getModifiers())) continue;
                 Class<?>[] params = method.getParameterTypes();
                 if (params.length == 1 && params[0] == Object.class && method.getName().equals("j")) {
-                    XposedBridge.hookMethod(method, data);
-                    hooked++;
+                    try {
+                        XposedBridge.hookMethod(method, data);
+                        hooked++;
+                    } catch (Throwable ignored) {
+                    }
+                } else if (params.length == 1 && params[0] == android.view.View.class
+                        && method.getName().equals("k")) {
+                    try {
+                        XposedBridge.hookMethod(method, bind);
+                        hooked++;
+                    } catch (Throwable ignored) {
+                    }
                 } else if (params.length == 0 && method.getReturnType() == void.class
                         && method.getName().equals("J")) {
-                    XposedBridge.hookMethod(method, nativeClick);
+                    try {
+                        XposedBridge.hookMethod(method, nativeClick);
+                        hooked++;
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+        Class<?> flexAdapter = firstClass(loader,
+                "com.heytap.health.device.flexadapter.FlexAdapter");
+        if (flexAdapter != null) {
+            for (Method method : methods(flexAdapter)) {
+                if (Modifier.isAbstract(method.getModifiers())) continue;
+                Class<?>[] params = method.getParameterTypes();
+                if (!method.getName().equals("onBindViewHolder") || params.length != 2
+                        || params[1] != int.class) continue;
+                try {
+                    XposedBridge.hookMethod(method, new XC_MethodHook() {
+                        @Override protected void afterHookedMethod(MethodHookParam param) {
+                            try {
+                                if (param.args.length != 2 || !(param.args[1] instanceof Integer position)) return;
+                                Object rows = XposedHelpers.getObjectField(param.thisObject, "j");
+                                if (!(rows instanceof List<?> list)
+                                        || position < 0 || position >= list.size()) return;
+                                Object itemView = param.args[0] == null ? null
+                                        : XposedHelpers.getObjectField(param.args[0], "itemView");
+                                hideRow(list.get(position), itemView);
+                            } catch (Throwable ignored) { }
+                        }
+                    });
                     hooked++;
+                } catch (Throwable ignored) {
                 }
             }
         }
         // iq.h.g(event) removes a row from the adapter when its l(event) says so (f() = remove).
         // Removing the row, instead of only hiding its view, leaves no empty slot in the list.
         try {
-            Class<?> eventType = firstClass(loader, "lq.e");
+            Class<?> eventType = firstClass(loader, "lq.e", "an.e");
             Method dispatch = eventType == null ? null : rowApi.getDeclaredMethod("g", eventType);
-            if (dispatch != null) {
+            if (dispatch != null && !Modifier.isAbstract(dispatch.getModifiers())) {
                 XposedBridge.hookMethod(dispatch, new XC_MethodHook() {
                     @Override protected void beforeHookedMethod(MethodHookParam param) {
                         try {
@@ -1411,14 +1571,17 @@ public final class OHealthDeviceHook {
     /** A hidden row keeps its slot out of the list: zero size and no clicks. */
     private static void hideRow(Object row, Object view) {
         try {
+            if (!selectedBand(row)) return;
             Object value = XposedHelpers.callMethod(row, "i");
             if (!(value instanceof Integer type) || !HIDDEN_ITEM_TYPES.contains(type)) return;
             Object target = view;
             if (!(target instanceof android.view.View)) {
-                try {
-                    target = XposedHelpers.getObjectField(row, "t");
-                } catch (Throwable missing) {
-                    target = null;
+                target = null;
+                for (String field : new String[]{"t", "n"}) {
+                    try {
+                        target = XposedHelpers.getObjectField(row, field);
+                        if (target instanceof android.view.View) break;
+                    } catch (Throwable missing) { }
                 }
             }
             if (!(target instanceof android.view.View item)) return;
@@ -1530,18 +1693,12 @@ public final class OHealthDeviceHook {
             try {
                 XposedHelpers.findAndHookMethod(notifyActivity, "showSuccessFragment", injectMac);
             } catch (Throwable renamed) {
-                XposedHelpers.findAndHookMethod(notifyActivity, "d6", injectMac);
-                Class<?> notifyFragment = firstClass(loader,
-                        "com.heytap.health.device.tab.notify.NotifySettingsFragment");
-                if (notifyFragment != null) {
-                    XposedBridge.hookAllMethods(notifyFragment, "f0", new XC_MethodHook() {
-                        @Override protected void beforeHookedMethod(MethodHookParam param) {
-                            try {
-                                Object activity = XposedHelpers.callMethod(param.thisObject, "getActivity");
-                                if (activity instanceof android.app.Activity host) ensureNotifyIntentMac(host);
-                            } catch (Throwable ignored) { }
-                        }
-                    });
+                try {
+                    XposedHelpers.findAndHookMethod(notifyActivity, "d6", injectMac);
+                } catch (Throwable obfuscated) {
+                    XposedBridge.hookAllMethods(notifyActivity, "d6", injectMac);
+                    XposedBridge.hookAllMethods(notifyActivity, "handleContentView", injectMac);
+                    XposedBridge.hookAllMethods(notifyActivity, "l6", injectMac);
                 }
             }
         } catch (Throwable failure) {
@@ -1558,12 +1715,24 @@ public final class OHealthDeviceHook {
                     break;
                 }
             }
+            boolean legacyUi = hasShowScreen || hasDeclaredMethod(fragment, "f0");
             final boolean oldUi = hasShowScreen;
-            XposedBridge.hookAllMethods(fragment, oldUi ? "showScreen" : "f0", new XC_MethodHook() {
+            XposedBridge.hookAllMethods(fragment, legacyUi ? (oldUi ? "showScreen" : "f0") : "b0",
+                    new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     try {
-                        Object vm = XposedHelpers.callMethod(param.thisObject, oldUi ? "getVm" : "Y");
-                        if (!(XposedHelpers.callMethod(vm, oldUi ? "successData" : "B") instanceof java.util.List<?>)) {
+                        Object vm = oldUi
+                                ? XposedHelpers.callMethod(param.thisObject, "getVm")
+                                : legacyUi
+                                        ? XposedHelpers.callMethod(param.thisObject, "Y")
+                                        : XposedHelpers.callMethod(param.thisObject, "U");
+                        Object data = vm == null ? null
+                                : oldUi
+                                        ? XposedHelpers.callMethod(vm, "successData")
+                                        : legacyUi
+                                                ? XposedHelpers.callMethod(vm, "B")
+                                                : XposedHelpers.callMethod(vm, "z");
+                        if (!(data instanceof java.util.List<?>)) {
                             HookRuntime.log("OHEALTH_NOTIFY_SCREEN empty");
                             param.setResult(null);
                         }
@@ -1572,7 +1741,7 @@ public final class OHealthDeviceHook {
                                 + failure.getClass().getSimpleName());
                     }
                 }
-            });
+                    });
         } catch (Throwable failure) {
             HookRuntime.log("OHEALTH_NOTIFY_SCREEN_UNAVAILABLE "
                     + failure.getClass().getSimpleName());
@@ -1605,9 +1774,9 @@ public final class OHealthDeviceHook {
                     }));
         }
         try {
-            Class<?> hey = firstClass(loader, "com.heytap.health.devicemanager.client.DMHeytap", "et.n");
+            Class<?> hey = firstClass(loader, "com.heytap.health.devicemanager.client.DMHeytap",
+                    "et.n", "up.n");
             if (hey == null) throw new ClassNotFoundException("DMHeytap");
-            boolean renamed = "et.n".equals(hey.getName());
             java.lang.reflect.Field api = hey.getField("managerApi");
             Object apiInstance = api.get(null);
             Class<?> apiClass = apiInstance != null ? apiInstance.getClass() : api.getType();
@@ -1648,12 +1817,11 @@ public final class OHealthDeviceHook {
                     HookRuntime.log("OHEALTH_ACTIVE_MAC filled");
                 }
             };
-            if (!renamed) {
-                XposedBridge.hookAllMethods(apiClass, "getCurrActiveMacByRole", activeMacHook);
-            } else {
-                Class<?> roleType = firstClass(loader, "nt.a");
-                if (roleType != null) {
-                    XposedHelpers.findAndHookMethod(apiClass, "u", roleType, activeMacHook);
+            XposedBridge.hookAllMethods(apiClass, "getCurrActiveMacByRole", activeMacHook);
+            Class<?> roleType = firstClass(loader, "nt.a");
+            if (roleType != null && hasMethod(apiClass, "u", roleType)) {
+                XposedHelpers.findAndHookMethod(apiClass, "u", roleType, activeMacHook);
+                if (hasMethod(apiClass, "r", roleType)) {
                     XposedHelpers.findAndHookMethod(apiClass, "r", roleType, new XC_MethodHook() {
                         @Override protected void afterHookedMethod(MethodHookParam param) {
                             if (param.getResult() != null) return;
@@ -1663,16 +1831,25 @@ public final class OHealthDeviceHook {
                         }
                     });
                 }
-                XposedBridge.hookAllMethods(apiClass, "getCurrActiveMac", activeMacHook);
-                XposedBridge.hookAllMethods(apiClass, "getCurrentConnectId", activeMacHook);
-                XposedHelpers.findAndHookMethod(apiClass, "h", new XC_MethodHook() {
-                    @Override protected void afterHookedMethod(MethodHookParam param) {
-                        if (param.getResult() != null) return;
-                        Bundle shown = liveSnapshot();
-                        Object info = shown == null ? null : bandDevice(loader, shown.getString("mac"));
-                        if (info != null) param.setResult(info);
-                    }
-                });
+            }
+            XposedBridge.hookAllMethods(apiClass, "getCurrActiveMac", activeMacHook);
+            XposedBridge.hookAllMethods(apiClass, "getCurrentConnectId", activeMacHook);
+            if (hasMethod(apiClass, "h")) {
+                XposedBridge.hookAllMethods(apiClass, "h", activeMacHook);
+            }
+            XC_MethodHook activeInfoHook = new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    if (param.getResult() != null) return;
+                    Bundle shown = liveSnapshot();
+                    Object info = shown == null ? null : bandDevice(loader, shown.getString("mac"));
+                    if (info != null) param.setResult(info);
+                }
+            };
+            if (hasMethod(apiClass, "g")) {
+                XposedBridge.hookAllMethods(apiClass, "g", activeInfoHook);
+            }
+            if (hasMethod(apiClass, "B")) {
+                XposedBridge.hookAllMethods(apiClass, "B", activeInfoHook);
             }
             java.lang.reflect.Field business = hey.getField("businessApi");
             Object bizInstance = business.get(null);
@@ -1687,22 +1864,31 @@ public final class OHealthDeviceHook {
                     if (battery >= 0 && battery <= 100) param.setResult(battery);
                 }
             };
-            if (!renamed) {
+            if (hasMethod(bizClass, "getDeviceBattery", String.class)
+                    && hasIntMethod(bizClass, "getDeviceBattery", String.class)) {
                 XposedBridge.hookAllMethods(bizClass, "getDeviceBattery", batteryHook);
-            } else {
-                XposedHelpers.findAndHookMethod(bizClass, "g", String.class, batteryHook);
             }
-            XposedBridge.hookAllMethods(bizClass, "requestDeviceBattery", new XC_MethodHook() {
-                @Override protected void beforeHookedMethod(MethodHookParam param) {
-                    Bundle shown = liveSnapshot();
-                    if (shown != null && param.args.length > 0
-                            && io.github.zhushao233.mibandoplusbridge.fly.data.MacIds.same(
-                                    shown.getString("mac", ""), String.valueOf(param.args[0]))) {
-                        param.setResult(null);
+            if (hasMethod(bizClass, "f", String.class)
+                    && hasIntMethod(bizClass, "f", String.class)) {
+                XposedBridge.hookAllMethods(bizClass, "f", batteryHook);
+            }
+            if (hasMethod(bizClass, "g", String.class)
+                    && hasIntMethod(bizClass, "g", String.class)) {
+                XposedBridge.hookAllMethods(bizClass, "g", batteryHook);
+            }
+            if (hasMethod(bizClass, "requestDeviceBattery", String.class)) {
+                XposedBridge.hookAllMethods(bizClass, "requestDeviceBattery", new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        Bundle shown = liveSnapshot();
+                        if (shown != null && param.args.length > 0
+                                && io.github.zhushao233.mibandoplusbridge.fly.data.MacIds.same(
+                                        shown.getString("mac", ""), String.valueOf(param.args[0]))) {
+                            param.setResult(null);
+                        }
                     }
-                }
-            });
-            HookRuntime.log("OHEALTH_DM_EXTRAS_INSTALLED renamed=" + renamed);
+                });
+            }
+            HookRuntime.log("OHEALTH_DM_EXTRAS_INSTALLED class=" + hey.getSimpleName());
         } catch (Throwable failure) {
             HookRuntime.log("OHEALTH_BOUND_INFO_UNAVAILABLE "
                     + failure.getClass().getSimpleName());
@@ -1736,17 +1922,22 @@ public final class OHealthDeviceHook {
             }
         };
         HookRuntime.tryHook("OHEALTH_FLUID_HOOK_UNAVAILABLE", () -> {
-            Class<?> fluid = firstClass(loader,
-                    "com.heytap.health.deviceability.NotificationBaseAbilityDevice");
-            if (fluid != null) {
-                XposedHelpers.findAndHookMethod(fluid, "isSupportFluid", bandFalse);
-                return;
+            boolean hooked = false;
+            for (String className : new String[]{"op.i1", "op.g1"}) {
+                if (hookMethodIfPresent(loader, className, "n3", bandFalse)) hooked = true;
             }
-            // 6.11.7 split fluid checks across NotificationSyncVm (ys.h1) and NotificationRoomHolder (ys.f1).
-            XposedHelpers.findAndHookMethod("ys.h1", loader, "n3", bandFalse);
-            try {
-                XposedHelpers.findAndHookMethod("ys.f1", loader, "n3", bandFalse);
-            } catch (Throwable ignored) { }
+            if (!hooked && hookMethodIfPresent(loader,
+                    "com.heytap.health.deviceability.NotificationBaseAbilityDevice",
+                    "isSupportFluid", bandFalse)) {
+                hooked = true;
+            }
+            if (!hooked) {
+                // 6.11.7 split fluid checks across NotificationSyncVm (ys.h1) and NotificationRoomHolder (ys.f1).
+                for (String className : new String[]{"ys.h1", "ys.f1"}) {
+                    if (hookMethodIfPresent(loader, className, "n3", bandFalse)) hooked = true;
+                }
+            }
+            if (!hooked) throw new NoSuchMethodException("FLUID");
         });
         Class<?> abilityDevice = firstClass(loader,
                 "com.heytap.health.devicemanager.deviceability.DeviceInfo");
@@ -1755,22 +1946,26 @@ public final class OHealthDeviceHook {
                 HookRuntime.tryHook("OHEALTH_DEVICE_ROLE_HOOK_UNAVAILABLE " + method, () ->
                         XposedHelpers.findAndHookMethod(abilityDevice, method, bandFalse));
             }
-        } else {
-            Class<?> abilityBase6117 = firstClass(loader, "com.heytap.health.devicemanager.deviceability.f");
-            if (abilityBase6117 != null) {
-                for (String method : new String[]{"a3", "c3"}) {
-                    HookRuntime.tryHook("OHEALTH_DEVICE_ROLE_HOOK_UNAVAILABLE " + method, () ->
-                            XposedHelpers.findAndHookMethod(abilityBase6117, method, bandFalse));
+        }
+        for (String method : new String[]{"a3", "c3"}) {
+            HookRuntime.tryHook("OHEALTH_DEVICE_ROLE_HOOK_UNAVAILABLE " + method, () -> {
+                boolean hooked = hookMethodIfPresent(loader,
+                        "com.heytap.health.devicemanager.deviceability.e", method, bandFalse);
+                if (!hooked) {
+                    hooked = hookMethodIfPresent(loader,
+                            "com.heytap.health.devicemanager.deviceability.f", method, bandFalse);
                 }
-            }
+                if (!hooked) throw new NoSuchMethodException(method);
+            });
         }
         // In 6.11.7 NotificationTransportApisImpl calls jg0.k.j(pkg, checked) whenever isCurrentConnected() is true.
         // Without a real OPPO watch link, jg0.k.j blocks 5s on CountDownLatch and returns false, rejecting the toggle.
         HookRuntime.tryHook("OHEALTH_SWITCH_SYNC_HOOK_UNAVAILABLE", () -> {
             Class<?> roomHolder = firstClass(loader,
-                    "com.heytap.health.watch.notification.impl.whitelist.NotificationRoomHolder", "jg0.k");
+                    "com.heytap.health.watch.notification.impl.whitelist.NotificationRoomHolder",
+                    "cd0.l", "jg0.k");
             if (roomHolder == null) throw new ClassNotFoundException("NotificationRoomHolder");
-            String method = "jg0.k".equals(roomHolder.getName()) ? "j" : "sendFeatureSwitchStatus";
+            String method = renamedRoomHolder(roomHolder.getName()) ? "j" : "sendFeatureSwitchStatus";
             XposedHelpers.findAndHookMethod(roomHolder, method, String.class, boolean.class, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     if (!registeredBand()) return;
@@ -1784,21 +1979,49 @@ public final class OHealthDeviceHook {
 
     private static boolean activeDeviceIsBand(ClassLoader loader) {
         try {
-            Class<?> hey = firstClass(loader, "com.heytap.health.devicemanager.client.DMHeytap", "et.n");
+            Class<?> hey = firstClass(loader, "com.heytap.health.devicemanager.client.DMHeytap",
+                    "et.n", "up.n");
             if (hey == null) return true;
             Object api = hey.getField("managerApi").get(null);
             if (api == null) return true;
+            Class<?> apiClass = api.getClass();
             Object role = null;
             Class<?> roleClass = firstClass(loader,
                     "com.heytap.health.devicemanager.client.role.DeviceBasegetRole$All", "nt.a");
-            if (roleClass != null) role = roleClass.getField("INSTANCE").get(null);
-            Object mac;
-            try {
-                mac = role != null ? XposedHelpers.callMethod(api, "getCurrActiveMacByRole", role)
-                        : XposedHelpers.callMethod(api, "getCurrActiveMac");
-            } catch (Throwable renamed) {
-                mac = role != null ? XposedHelpers.callMethod(api, "u", role)
-                        : XposedHelpers.callMethod(api, "getCurrActiveMac");
+            if (roleClass != null) {
+                try {
+                    role = roleClass.getField("INSTANCE").get(null);
+                } catch (Throwable missing) { }
+            }
+            Object mac = null;
+            if (role != null && hasMethod(apiClass, "getCurrActiveMacByRole")) {
+                try {
+                    mac = XposedHelpers.callMethod(api, "getCurrActiveMacByRole", role);
+                } catch (Throwable ignored) { }
+            }
+            if (role != null && roleClass != null
+                    && hasMethod(apiClass, "u", roleClass)) {
+                try {
+                    mac = XposedHelpers.callMethod(api, "u", role);
+                } catch (Throwable ignored) { }
+            }
+            for (String name : new String[]{"getCurrActiveMac", "getCurrentConnectId", "h"}) {
+                if (mac != null && !String.valueOf(mac).isBlank()
+                        && !"null".equals(String.valueOf(mac))) break;
+                if (!hasMethod(apiClass, name)) continue;
+                try {
+                    mac = XposedHelpers.callMethod(api, name);
+                } catch (Throwable ignored) { }
+            }
+            if (mac == null) {
+                for (String name : new String[]{"g", "B"}) {
+                    if (!hasMethod(apiClass, name)) continue;
+                    try {
+                        Object info = XposedHelpers.callMethod(api, name);
+                        if (info != null) mac = XposedHelpers.callMethod(info, "getMac");
+                        if (mac != null) break;
+                    } catch (Throwable ignored) { }
+                }
             }
             String text = mac == null ? "" : String.valueOf(mac);
             return text.isBlank() || "null".equals(text) || ourMac(text);
@@ -1825,18 +2048,24 @@ public final class OHealthDeviceHook {
      * Project this band's connection and battery, and drop watch-face/OTA rows.
      */
     private static void installNativePanel(ClassLoader loader) {
-        try {
-            XposedHelpers.findAndHookMethod(
-                    "com.heytap.health.linkage.ui.DeviceDetailsPanelActivity", loader,
-                    "showNewFunctionItem", new XC_MethodHook() {
-                        @Override protected void beforeHookedMethod(MethodHookParam param) {
-                            if (panelIsBand(param.thisObject)) param.setResult(false);
-                        }
-                    });
-        } catch (Throwable failure) {
-            HookRuntime.log("OHEALTH_PANEL_FUNCTION_UNAVAILABLE role=MISSING"
-                    + " class=DeviceDetailsPanelActivity method=showNewFunctionItem");
+        if (hasDeclaredMethod("com.heytap.health.linkage.ui.DeviceDetailsPanelActivity", loader,
+                "showNewFunctionItem")) {
+            try {
+                XposedHelpers.findAndHookMethod(
+                        "com.heytap.health.linkage.ui.DeviceDetailsPanelActivity", loader,
+                        "showNewFunctionItem", new XC_MethodHook() {
+                            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                                if (panelIsBand(param.thisObject)) param.setResult(false);
+                            }
+                        });
+            } catch (Throwable failure) {
+                HookRuntime.log("OHEALTH_PANEL_FUNCTION_UNAVAILABLE role=MISSING"
+                        + " class=DeviceDetailsPanelActivity method=showNewFunctionItem");
+            }
         }
+        boolean modernState = hasDeclaredMethod(
+                "com.heytap.health.linkage.ui.DeviceDetailsViewModel", loader,
+                "s", String.class, boolean.class, boolean.class);
         try {
             XposedHelpers.findAndHookMethod(
                     "com.heytap.health.linkage.ui.DeviceDetailsViewModel", loader,
@@ -1849,12 +2078,14 @@ public final class OHealthDeviceHook {
                         }
                     });
         } catch (Throwable failure) {
-            if (hasDeclaredMethod("com.heytap.health.linkage.ui.DeviceDetailsViewModel", loader,
-                    "u", String.class, boolean.class, boolean.class)) {
-                HookRuntime.log("OHEALTH_PANEL_INIT_RENAMED class=DeviceDetailsViewModel method=u");
-            } else {
-                HookRuntime.log("OHEALTH_PANEL_INIT_UNAVAILABLE role=MISSING"
-                        + " class=DeviceDetailsViewModel method=initData");
+            if (!modernState) {
+                if (hasDeclaredMethod("com.heytap.health.linkage.ui.DeviceDetailsViewModel", loader,
+                        "u", String.class, boolean.class, boolean.class)) {
+                    HookRuntime.log("OHEALTH_PANEL_INIT_RENAMED class=DeviceDetailsViewModel method=u");
+                } else {
+                    HookRuntime.log("OHEALTH_PANEL_INIT_UNAVAILABLE role=MISSING"
+                            + " class=DeviceDetailsViewModel method=initData");
+                }
             }
         }
         try {
@@ -1890,20 +2121,42 @@ public final class OHealthDeviceHook {
                             }
                         });
             } catch (Throwable failure) {
-                HookRuntime.log("OHEALTH_PANEL_DATA_UNAVAILABLE "
-                        + failure.getClass().getSimpleName());
+                if (!modernState) {
+                    HookRuntime.log("OHEALTH_PANEL_DATA_UNAVAILABLE "
+                            + failure.getClass().getSimpleName());
+                }
             }
         }
-        HookRuntime.tryHook("OHEALTH_RECONNECT_HOOK_UNAVAILABLE", () -> XposedHelpers.findAndHookMethod(
-                "com.heytap.health.linkage.ui.DeviceDetailsViewModel", loader,
-                "reconnectDevice", new XC_MethodHook() {
-                    @Override protected void beforeHookedMethod(MethodHookParam param) {
-                        if (!ourBand(firstFieldValue(param.thisObject, "mMac", "q"),
-                                firstFieldValue(param.thisObject, "mDeviceId", "p"))) return;
-                        param.setResult(null);
-                        requestSync();
-                    }
-                }));
+        try {
+            XposedHelpers.findAndHookMethod(
+                    "com.heytap.health.linkage.ui.DeviceDetailsViewModel", loader,
+                    "s", String.class, boolean.class, boolean.class,
+                    new XC_MethodHook() {
+                        @Override protected void beforeHookedMethod(MethodHookParam param) {
+                            Object mac = firstFieldValue(param.thisObject, "q", "mMac");
+                            Object deviceId = firstFieldValue(param.thisObject, "p", "mDeviceId");
+                            if (!ourBand(mac, deviceId)) return;
+                            applyPanelState(param.thisObject, mac, deviceId);
+                        }
+                    });
+            HookRuntime.log("OHEALTH_PANEL_INIT_MODERN class=DeviceDetailsViewModel method=s");
+        } catch (Throwable failure) {
+            HookRuntime.log("OHEALTH_PANEL_STATE_UNAVAILABLE "
+                    + failure.getClass().getSimpleName());
+        }
+        if (hasDeclaredMethod("com.heytap.health.linkage.ui.DeviceDetailsViewModel", loader,
+                "reconnectDevice")) {
+            HookRuntime.tryHook("OHEALTH_RECONNECT_HOOK_UNAVAILABLE", () -> XposedHelpers.findAndHookMethod(
+                    "com.heytap.health.linkage.ui.DeviceDetailsViewModel", loader,
+                    "reconnectDevice", new XC_MethodHook() {
+                        @Override protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!ourBand(firstFieldValue(param.thisObject, "mMac", "q"),
+                                    firstFieldValue(param.thisObject, "mDeviceId", "p"))) return;
+                            param.setResult(null);
+                            requestSync();
+                        }
+                    }));
+        }
         XC_MethodHook actionClickHook = new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam param) {
                 if (!(param.thisObject instanceof android.app.Activity activity)) return;
@@ -1922,9 +2175,15 @@ public final class OHealthDeviceHook {
                 XposedHelpers.findAndHookMethod(
                         "com.heytap.health.linkage.ui.DeviceDetailsActivity", loader,
                         "b6", Integer.class, actionClickHook);
-            } catch (Throwable failure) {
-                HookRuntime.log("OHEALTH_PANEL_APP_UNAVAILABLE "
-                        + failure.getClass().getSimpleName());
+            } catch (Throwable renamedAgain) {
+                try {
+                    XposedHelpers.findAndHookMethod(
+                            "com.heytap.health.linkage.ui.DeviceDetailsActivity", loader,
+                            "j6", Integer.class, actionClickHook);
+                } catch (Throwable failure) {
+                    HookRuntime.log("OHEALTH_PANEL_APP_UNAVAILABLE "
+                            + failure.getClass().getSimpleName());
+                }
             }
         }
         try {
@@ -1949,8 +2208,21 @@ public final class OHealthDeviceHook {
                             }
                         });
             } catch (Throwable failure) {
-                HookRuntime.log("OHEALTH_PANEL_WATCHFACE_UNAVAILABLE "
-                        + failure.getClass().getSimpleName());
+                try {
+                    XposedHelpers.findAndHookMethod(
+                            "com.heytap.health.linkage.ui.DeviceDetailsPanelActivity", loader,
+                            "s6", List.class, new XC_MethodHook() {
+                                @Override protected void afterHookedMethod(MethodHookParam param) {
+                                    if (!panelIsBand(param.thisObject)) return;
+                                    stripWatchFace(param.thisObject, "z", "A");
+                                    stripWatchFace(param.thisObject, "B", "C");
+                                    stripWatchFace(param.thisObject, "D", "E");
+                                }
+                            });
+                } catch (Throwable modernFailure) {
+                    HookRuntime.log("OHEALTH_PANEL_WATCHFACE_UNAVAILABLE "
+                            + modernFailure.getClass().getSimpleName());
+                }
             }
         }
         HookRuntime.tryHook("OHEALTH_DEVICE_QUERY_HOOK_UNAVAILABLE", () -> XposedHelpers.findAndHookMethod(
@@ -2074,10 +2346,10 @@ public final class OHealthDeviceHook {
     }
 
     private static void filterPanelButtons(Object vm) {
-        if (!ourBand(XposedHelpers.getObjectField(vm, "mMac"),
-                XposedHelpers.getObjectField(vm, "mDeviceId"))) return;
+        if (!ourBand(firstFieldValue(vm, "mMac", "q"),
+                firstFieldValue(vm, "mDeviceId", "p"))) return;
         try {
-            Object live = XposedHelpers.getObjectField(vm, "mListLiveData");
+            Object live = firstFieldValue(vm, "mListLiveData", "s");
             Object value = XposedHelpers.callMethod(live, "getValue");
             if (!(value instanceof List<?> rows) || rows.isEmpty()) return;
             ArrayList<Object> kept = new ArrayList<>(rows.size());
@@ -2111,7 +2383,8 @@ public final class OHealthDeviceHook {
             boolean changed = false;
             for (Object item : current) {
                 if (item != null && (item.getClass().getSimpleName().contains("WatchFace")
-                        || "jz.b0".equals(item.getClass().getName()))) {
+                        || "jz.b0".equals(item.getClass().getName())
+                        || "zv.b0".equals(item.getClass().getName()))) {
                     changed = true;
                     continue;
                 }
@@ -2555,56 +2828,86 @@ public final class OHealthDeviceHook {
 
 
     private static void installHostNotifications(ClassLoader loader, boolean hookToast) {
+        Class<?> bean = null;
         try {
-            Class<?> bean = XposedHelpers.findClass(
+            bean = XposedHelpers.findClass(
                     "com.heytap.health.watch.notification.HealthNotificationBean", loader);
             Class<?> center = firstClass(loader,
                     "com.heytap.health.watch.notification.HealthNotificationRegisterCenter",
                     "com.heytap.health.watch.notification.d0");
             if (center == null) throw new ClassNotFoundException("HealthNotificationRegisterCenter");
-            boolean renamedCenter = "com.heytap.health.watch.notification.d0".equals(center.getName());
-            XposedHelpers.findAndHookMethod(center, renamedCenter ? "d" : "onNotificationPosted", bean,
+            if (!hookNotificationMethod(center, bean,
+                    new String[] {"onNotificationPosted", "d"},
                     new XC_MethodHook() {
                         @Override protected void afterHookedMethod(MethodHookParam param) {
                             forwardHostNotification(param.args[0], false);
                         }
-                    });
+                    })) {
+                throw new NoSuchMethodException("onNotificationPosted");
+            }
             HookRuntime.log("OHEALTH_NOTIFICATION_HOOK process="
                     + android.app.Application.getProcessName());
-            XposedHelpers.findAndHookMethod(center, renamedCenter ? "h" : "onNotificationRemoved", bean,
+            if (!hookNotificationMethod(center, bean,
+                    new String[] {"onNotificationRemoved", "h"},
                     new XC_MethodHook() {
                         @Override protected void afterHookedMethod(MethodHookParam param) {
                             forwardHostNotification(param.args[0], true);
                         }
-                    });
+                    })) {
+                throw new NoSuchMethodException("onNotificationRemoved");
+            }
+        } catch (Throwable failure) {
+            HookRuntime.log("OHEALTH_NOTIFICATION_HOOK_UNAVAILABLE "
+                    + failure.getClass().getSimpleName());
+            trace("OHEALTH_NOTIFICATION_HOOK_UNAVAILABLE " + failure.getClass().getSimpleName());
+        }
+        if (bean == null) return;
+        try {
             // Forward before skipping. Once this call is swallowed, the post stops at the event manager.
             Class<?> manager = firstClass(loader,
                     "com.heytap.health.watch.notification.impl.transceiver.NotificationEventManager",
-                    "gg0.m");
+                    "gg0.m", "zc0.m");
             if (manager == null) throw new ClassNotFoundException("NotificationEventManager");
-            boolean renamedManager = "gg0.m".equals(manager.getName());
-            XposedHelpers.findAndHookMethod(manager, renamedManager ? "d" : "onNotificationPosted", bean,
+            if (!hookNotificationMethod(manager, bean,
+                    new String[] {"onNotificationPosted", "d"},
                     new XC_MethodHook() {
                         @Override protected void beforeHookedMethod(MethodHookParam param) {
                             if (!registeredBand()) return;
                             forwardHostNotification(param.args[0], false);
                             param.setResult(null);
                         }
-                    });
-            XposedHelpers.findAndHookMethod(manager, renamedManager ? "h" : "onNotificationRemoved", bean,
+                    })) {
+                throw new NoSuchMethodException("onNotificationPosted");
+            }
+            if (!hookNotificationMethod(manager, bean,
+                    new String[] {"onNotificationRemoved", "h"},
                     new XC_MethodHook() {
                         @Override protected void beforeHookedMethod(MethodHookParam param) {
                             if (!registeredBand()) return;
                             forwardHostNotification(param.args[0], true);
                             param.setResult(null);
                         }
-                    });
+                    })) {
+                throw new NoSuchMethodException("onNotificationRemoved");
+            }
+            HookRuntime.log("OHEALTH_NOTIFICATION_MANAGER_HOOKED target="
+                    + manager.getSimpleName());
+        } catch (Throwable failure) {
+            HookRuntime.log("OHEALTH_NOTIFICATION_MANAGER_UNAVAILABLE "
+                    + failure.getClass().getSimpleName());
+        }
+        try {
             try {
                 Class<?> interceptWorker = firstClass(loader,
                         "com.heytap.health.watch.notification.impl.transceiver.BaseInterceptWorker",
-                        "gg0.b");
+                        "zc0.b");
+                if (interceptWorker == null
+                        && hasDeclaredMethod("gg0.b", loader, "a")) {
+                    interceptWorker = XposedHelpers.findClass("gg0.b", loader);
+                }
                 if (interceptWorker != null) {
-                    String method = "gg0.b".equals(interceptWorker.getName()) ? "a" : "sendInterceptMessage";
+                    String method = renamedInterceptWorker(interceptWorker.getName())
+                            ? "a" : "sendInterceptMessage";
                     XposedHelpers.findAndHookMethod(interceptWorker, method, new XC_MethodHook() {
                         @Override protected void beforeHookedMethod(MethodHookParam param) {
                             if (registeredBand()) param.setResult(null);
@@ -2635,10 +2938,50 @@ public final class OHealthDeviceHook {
                 }
             }
         } catch (Throwable failure) {
-            HookRuntime.log("OHEALTH_NOTIFICATION_HOOK_UNAVAILABLE "
+            HookRuntime.log("OHEALTH_NOTIFICATION_EXTRAS_UNAVAILABLE "
                     + failure.getClass().getSimpleName());
-            trace("OHEALTH_NOTIFICATION_HOOK_UNAVAILABLE " + failure.getClass().getSimpleName());
+            trace("OHEALTH_NOTIFICATION_EXTRAS_UNAVAILABLE "
+                    + failure.getClass().getSimpleName());
         }
+    }
+
+    private static boolean hookNotificationMethod(Class<?> owner, Class<?> bean,
+            String[] names, XC_MethodHook hook) {
+        for (String name : names) {
+            for (Method method : methods(owner)) {
+                if (!method.getName().equals(name)) continue;
+                Class<?>[] params = method.getParameterTypes();
+                if (params.length == 0 || !params[0].isAssignableFrom(bean)) continue;
+                XposedBridge.hookMethod(method, hook);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasDeclaredMethod(Class<?> owner, String name) {
+        for (Method method : owner.getDeclaredMethods()) {
+            if (method.getName().equals(name)) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasMethod(Class<?> owner, String name, Class<?>... params) {
+        for (Method method : methods(owner)) {
+            if (!method.getName().equals(name)) continue;
+            if (params.length == 0 || java.util.Arrays.equals(method.getParameterTypes(), params)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasIntMethod(Class<?> owner, String name, Class<?>... params) {
+        for (Method method : methods(owner)) {
+            if (!method.getName().equals(name) || method.getReturnType() != int.class) continue;
+            if (java.util.Arrays.equals(method.getParameterTypes(), params)) return true;
+        }
+        return false;
     }
 
     private static final java.util.concurrent.ConcurrentHashMap<String, Integer> HOST_NOTIFICATIONS =
@@ -2786,10 +3129,18 @@ public final class OHealthDeviceHook {
             Class<?> manager = firstClass(loader,
                     "com.heytap.health.watch.notification.impl.transceiver.NotificationEventManager",
                     "gg0.m");
-            if (manager == null) return null;
-            boolean renamed = "gg0.m".equals(manager.getName());
-            Object intercept = XposedHelpers.getStaticObjectField(manager, renamed ? "b" : "mIntercept");
-            Object blocked = XposedHelpers.callMethod(intercept, renamed ? "a" : "intercept", bean, true);
+            if (manager != null) {
+                boolean renamed = "gg0.m".equals(manager.getName());
+                Object intercept = XposedHelpers.getStaticObjectField(manager,
+                        renamed ? "b" : "mIntercept");
+                Object blocked = XposedHelpers.callMethod(intercept,
+                        renamed ? "a" : "intercept", bean, true);
+                return Boolean.TRUE.equals(blocked);
+            }
+            Class<?> modern = firstClass(loader, "zc0.m");
+            if (modern == null) return null;
+            Object intercept = XposedHelpers.getStaticObjectField(modern, "b");
+            Object blocked = XposedHelpers.callMethod(intercept, "a", bean, true);
             return Boolean.TRUE.equals(blocked);
         } catch (Throwable failure) {
             trace("OHEALTH_INTERCEPT_UNAVAILABLE " + failure.getClass().getSimpleName());
@@ -2908,9 +3259,10 @@ public final class OHealthDeviceHook {
 
     private static Object roomSwitchStatus(ClassLoader loader, String pkg) throws Exception {
         Class<?> holderClass = firstClass(loader,
-                "com.heytap.health.watch.notification.impl.whitelist.NotificationRoomHolder", "jg0.k");
+                "com.heytap.health.watch.notification.impl.whitelist.NotificationRoomHolder",
+                "cd0.l", "jg0.k");
         if (holderClass == null) throw new ClassNotFoundException("NotificationRoomHolder");
-        boolean renamed = "jg0.k".equals(holderClass.getName());
+        boolean renamed = renamedRoomHolder(holderClass.getName());
         Object holder = XposedHelpers.getStaticObjectField(holderClass, "INSTANCE");
         return XposedHelpers.callMethod(holder, renamed ? "d" : "getPackageSwitchStatus", pkg);
     }
@@ -2963,9 +3315,10 @@ public final class OHealthDeviceHook {
         }
         try {
             Class<?> holder = firstClass(loader,
-                    "com.heytap.health.watch.notification.impl.whitelist.NotificationRoomHolder", "jg0.k");
+                    "com.heytap.health.watch.notification.impl.whitelist.NotificationRoomHolder",
+                    "cd0.l", "jg0.k");
             if (holder == null) throw new ClassNotFoundException("NotificationRoomHolder");
-            boolean renamed = "jg0.k".equals(holder.getName());
+            boolean renamed = renamedRoomHolder(holder.getName());
             XC_MethodHook later = new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam param) { schedulePolicy(500); }
             };
@@ -3048,6 +3401,19 @@ public final class OHealthDeviceHook {
     /** True once {@code GlobalApplicationHolder} holds a context whose application context is set. */
     private static boolean healthContextReady(ClassLoader loader) {
         try {
+            Class<?> holder = loader.loadClass("com.heytap.health.base.base.n");
+            Object context = null;
+            try {
+                java.lang.reflect.Field application = holder.getDeclaredField("a");
+                application.setAccessible(true);
+                context = application.get(null);
+            } catch (NoSuchFieldException missing) { }
+            if (!(context instanceof Context)) {
+                context = XposedHelpers.callStaticMethod(holder, "a");
+            }
+            if (context instanceof Context app && app.getApplicationContext() != null) return true;
+        } catch (Throwable unavailable) { }
+        try {
             Object context = XposedHelpers.callStaticMethod(loader.loadClass(
                     "com.heytap.health.base.base.GlobalApplicationHolder"), "getAppContext");
             return context instanceof Context app && app.getApplicationContext() != null;
@@ -3079,9 +3445,10 @@ public final class OHealthDeviceHook {
         try {
             ClassLoader loader = hostContext.getClassLoader();
             Class<?> holderClass = firstClass(loader,
-                    "com.heytap.health.watch.notification.impl.whitelist.NotificationRoomHolder", "jg0.k");
+                    "com.heytap.health.watch.notification.impl.whitelist.NotificationRoomHolder",
+                    "cd0.l", "jg0.k");
             if (holderClass == null) throw new ClassNotFoundException("NotificationRoomHolder");
-            boolean renamedRoom = "jg0.k".equals(holderClass.getName());
+            boolean renamedRoom = renamedRoomHolder(holderClass.getName());
             Object holder = XposedHelpers.getStaticObjectField(holderClass, "INSTANCE");
             boolean main = io.github.zhushao233.mibandoplusbridge.fly.notify.NotifySwitch.on(
                     XposedHelpers.callMethod(holder, renamedRoom ? "d" : "getPackageSwitchStatus", "main_switch"));
@@ -3274,7 +3641,16 @@ public final class OHealthDeviceHook {
             return XposedHelpers.callMethod(item, "getCurrSelectWearableDevice");
         } catch (Throwable renamed) { }
         Object controller = XposedHelpers.getObjectField(item, "i");
-        return XposedHelpers.callMethod(controller, "k");
+        try {
+            return XposedHelpers.callMethod(controller, "k");
+        } catch (Throwable renamedAgain) {
+            try {
+                return XposedHelpers.callMethod(controller, "l");
+            } catch (Throwable modern) {
+                Object row = XposedHelpers.callMethod(controller, "n");
+                return XposedHelpers.getObjectField(row, "a");
+            }
+        }
     }
 
 

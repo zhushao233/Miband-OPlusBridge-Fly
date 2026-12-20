@@ -471,39 +471,55 @@ final class OHealthStepAggregateHook {
 
     static final class NativeAccess {
         final Class<?> factory;
-        final Field map, db, dao, sharedDb, common;
+        final Field map, db, dao, sharedDb, common, singleton;
         final Method merge, stat, queryDays, sql, transaction, createStat, isOpen, applicationContext;
         final Method account, device, date, mode, steps, id, setSteps, setSync;
         final boolean queryDaysDateFirst;
         final ClassLoader loader;
+        private record Profile(Class<?> factory, Field map, Method createStat, Class<?> dao,
+                Field common, Field singleton) {}
+
         NativeAccess(ClassLoader loader) throws Exception {
             this.loader = loader;
-            Class<?> factoryClass;
-            boolean renamed = false;
-            try {
-                factoryClass = Class.forName("com.heytap.databaseengineservice.store.SportHealthStatFactory", false, loader);
-            } catch (ClassNotFoundException missing) {
-                factoryClass = Class.forName("com.heytap.databaseengineservice.store.l", false, loader);
-                renamed = true;
+            Profile profile = tryProfile(loader,
+                    "com.heytap.databaseengineservice.store.n", "a", "b",
+                    new String[]{"z9.h1", "com.heytap.databaseengineservice.db.dao.SportDataStatDao", "lb.o1"},
+                    new String[]{"ya.a"}, "INSTANCE", "common");
+            if (profile == null) {
+                profile = tryProfile(loader,
+                        "com.heytap.databaseengineservice.store.SportHealthStatFactory", "map", "getStat",
+                        new String[]{"com.heytap.databaseengineservice.db.dao.SportDataStatDao", "lb.o1"},
+                        new String[]{"com.heytap.databaseengineservice.depend.BusinessDelegate", "kd.a"},
+                        null, "common");
             }
-            factory = factoryClass;
+            if (profile == null) {
+                profile = tryProfile(loader,
+                        "com.heytap.databaseengineservice.store.l", "a", "b",
+                        new String[]{"com.heytap.databaseengineservice.db.dao.SportDataStatDao", "lb.o1"},
+                        new String[]{"com.heytap.databaseengineservice.depend.BusinessDelegate", "kd.a"},
+                        null, "common");
+            }
+            if (profile == null) {
+                HookRuntime.log("OHEALTH_STEP_AUDIT_NATIVE_UNAVAILABLE"
+                        + " factory=store.n/SportHealthStatFactory/store.l"
+                        + " dao=z9.h1/SportDataStatDao/lb.o1"
+                        + " delegate=ya.a/BusinessDelegate/kd.a");
+                throw new NoSuchMethodException("STEP_AUDIT_NATIVE");
+            }
+            factory = profile.factory;
             Class<?> process = Class.forName("com.heytap.databaseengineservice.store.stat.SportDataStatProcess", false, loader);
             Class<?> entity = Class.forName("com.heytap.databaseengineservice.db.table.DBSportDataStat", false, loader);
-            Class<?> daoType = firstClass(loader,
-                    "com.heytap.databaseengineservice.db.dao.SportDataStatDao", "lb.o1");
+            Class<?> daoType = profile.dao;
             Class<?> room = Class.forName("androidx.room.RoomDatabase", false, loader);
-            map = findField(factory, renamed ? "a" : "map");
+            map = profile.map;
             db = findField(process, "db");
             dao = findField(process, "sportDataStatDao");
             Class<?> appDb = Class.forName("com.heytap.databaseengineservice.db.AppDatabase", false, loader);
             sharedDb = findField(appDb, "INSTANCE", "f");
-            Class<?> delegate = firstClass(loader,
-                    "com.heytap.databaseengineservice.depend.BusinessDelegate", "kd.a");
-            common = findField(delegate, "common");
-            Class<?> commonType = firstClass(loader,
-                    "com.heytap.databaseengineservice.depend.ICommon", "kd.c");
-            applicationContext = commonType.getMethod("getApplicationContext");
-            createStat = factory.getMethod(renamed ? "b" : "getStat", int.class);
+            common = profile.common;
+            singleton = profile.singleton;
+            applicationContext = common.getType().getMethod("getApplicationContext");
+            createStat = profile.createStat;
             isOpen = room.getMethod("isOpen");
             merge = process.getDeclaredMethod("processOldStat", entity, boolean.class, entity);
             merge.setAccessible(true);
@@ -540,7 +556,15 @@ final class OHealthStepAggregateHook {
             synchronized (factory) {
                 Object ready = sharedDb.get(null);
                 Object cached = ((SparseArray<?>) map.get(null)).get(1002);
-                Object delegate = common.get(null);
+                Object delegate;
+                if (Modifier.isStatic(common.getModifiers())) {
+                    delegate = common.get(null);
+                } else if (singleton == null) {
+                    throw new IllegalStateException("STEP_AUDIT_DELEGATE");
+                } else {
+                    Object holder = singleton.get(null);
+                    delegate = holder == null ? null : common.get(holder);
+                }
                 if (cached == null && (delegate == null || applicationContext.invoke(delegate) == null)) return null;
                 return readyStat(ready, ready != null && Boolean.TRUE.equals(isOpen.invoke(ready)), cached,
                         new StatFactory() {
@@ -576,6 +600,35 @@ final class OHealthStepAggregateHook {
             }
             throw last == null ? new ClassNotFoundException() : last;
         }
+        private static Profile tryProfile(ClassLoader loader, String factoryName, String mapField,
+                String createMethod, String[] daoNames, String[] delegateNames,
+                String singletonField, String commonField) {
+            try {
+                Class<?> factory = Class.forName(factoryName, false, loader);
+                Field map = findField(factory, mapField);
+                if (!Modifier.isStatic(map.getModifiers())) return null;
+                Method create = factory.getMethod(createMethod, int.class);
+                if (!Modifier.isStatic(create.getModifiers())) return null;
+                Class<?> dao = firstClass(loader, daoNames);
+                for (String delegateName : delegateNames) {
+                    try {
+                        Class<?> delegate = Class.forName(delegateName, false, loader);
+                        Field common = findField(delegate, commonField);
+                        Field singleton = singletonField == null
+                                ? null : findField(delegate, singletonField);
+                        if (singleton == null) {
+                            if (!Modifier.isStatic(common.getModifiers())) continue;
+                        } else if (!Modifier.isStatic(singleton.getModifiers())) {
+                            continue;
+                        }
+                        common.getType().getMethod("getApplicationContext");
+                        return new Profile(factory, map, create, dao, common, singleton);
+                    } catch (Throwable delegateUnavailable) { }
+                }
+            } catch (Throwable unavailable) { }
+            return null;
+        }
+
         static Field findField(Class<?> owner, String... names) throws NoSuchFieldException {
             NoSuchFieldException last = null;
             for (String name : names) {

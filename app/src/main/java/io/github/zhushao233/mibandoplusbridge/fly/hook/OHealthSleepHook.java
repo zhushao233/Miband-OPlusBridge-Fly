@@ -42,12 +42,24 @@ import org.json.JSONObject;
 public final class OHealthSleepHook {
     private static final String HOST = "com.heytap.health";
     private static final String CARD = "com.heytap.health.main.card.SleepCard";
+    private static final String TIME_CARD =
+            "com.heytap.health.sleep.service.homecard.SleepTimeHomeCard";
+    private static final String SCORE_CARD =
+            "com.heytap.health.sleep.service.homecard.SleepScoreHomeCard";
+    private static final String LAW_CARD =
+            "com.heytap.health.sleep.service.homecard.SleepLawHomeCard";
     private static final String PAGE = "com.heytap.health.sleep.day.view.SleepDayViewPage2";
     private static final String DAY_CARD = "com.heytap.health.sleep.day.card.SleepDayViewPageCard";
     private static final String DAY_CARD_6117 = "j60.a0";
+    private static final String DAY_CARD_6132 = "z20.c0";
     private static final String LOAD = "com.heytap.health.sleep.day.util.SleepDataLoadUtils";
     private static final String LOAD_6117 = "l60.c";
+    private static final String LOAD_6132 = "b30.c";
+    private static final String DIRECT_ACCOUNT = "u0.b";
     private static final String HISTORY = "com.heytap.health.sleep.SleepHistoryActivity";
+    private static final int NAVIGATION_LEGACY = 0;
+    private static final int NAVIGATION_RENAMED = 1;
+    private static final int NAVIGATION_MODERN = 2;
     private static final String[] COLUMNS = {"recordId", "revision", "record"};
     private static final Map<Object, Surface> HOMES = new WeakHashMap<>();
     private static final Map<Object, DaySurface> DAYS = new WeakHashMap<>();
@@ -67,7 +79,7 @@ public final class OHealthSleepHook {
     private static volatile Cache cache = Cache.empty();
     private static boolean installed;
     private static boolean refreshingNavigation;
-    private static boolean navigationRenamed;
+    private static int navigationMode = NAVIGATION_LEGACY;
     static final long RELOAD_DEBOUNCE_MS = 500L;
     private static final long CARD_CHECK_DEBOUNCE_MS = 250L;
     private static final Runnable RELOAD = OHealthSleepHook::load;
@@ -98,11 +110,22 @@ public final class OHealthSleepHook {
         main = HookRuntime.main();
         dateUtils = singletonOrNull("com.heytap.health.healthbase.util.HealthDateUtils", "INSTANCE");
         if (dateUtils == null) {
-            dateUtils = singletonOrNull("com.heytap.health.healthbase.util.e", "INSTANCE");
-            dateUtilsRenamed = dateUtils != null;
+            Object compact = singletonOrNull("com.heytap.health.healthbase.util.c", "INSTANCE");
+            if (compact != null && compactDateUtils(compact.getClass())) {
+                dateUtils = compact;
+                dateUtilsRenamed = true;
+            }
+        }
+        if (dateUtils == null) {
+            Object fallback = singletonOrNull("com.heytap.health.healthbase.util.e", "INSTANCE");
+            if (fallback != null && compactDateUtils(fallback.getClass())) {
+                dateUtils = fallback;
+                dateUtilsRenamed = true;
+            }
         }
         manager = singletonOrNull("com.heytap.health.devicemanager.client.DMHeytap", "managerApi");
         if (manager == null) manager = singletonOrNull("et.n", "managerApi");
+        if (manager == null) manager = singletonOrNull("up.n", "managerApi");
         allRole = singletonOrNull(
                 "com.heytap.health.devicemanager.client.role.DeviceBasegetRole$All", "INSTANCE");
         if (allRole == null) allRole = singletonOrNull("nt.a", "INSTANCE");
@@ -114,7 +137,11 @@ public final class OHealthSleepHook {
         HookRuntime.tryHook("OHEALTH_SLEEP_NAVIGATION_UNAVAILABLE", OHealthSleepHook::hookNavigation);
         HookRuntime.tryHook("OHEALTH_SLEEP_TOOLBAR_UNAVAILABLE", OHealthSleepHook::hookToolbar);
         if (accountCompanion != null) {
-            XposedBridge.hookAllMethods(accountCompanion.getClass(), accountGetterName(accountCompanion.getClass()), new XC_MethodHook() {
+            String getter = accountGetterName(accountCompanion.getClass());
+            try {
+                updateAccount(XposedHelpers.callMethod(accountCompanion, getter));
+            } catch (Throwable ignored) { }
+            XposedBridge.hookAllMethods(accountCompanion.getClass(), getter, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
                     updateAccount(p.getResult());
                 }
@@ -163,6 +190,21 @@ public final class OHealthSleepHook {
         }
     }
 
+    private static boolean compactDateUtils(Class<?> type) {
+        boolean start = false;
+        boolean end = false;
+        boolean day = false;
+        for (Method method : type.getMethods()) {
+            if (!java.lang.reflect.Modifier.isStatic(method.getModifiers())) continue;
+            if (method.getReturnType() != long.class || method.getParameterCount() != 1
+                    || method.getParameterTypes()[0] != long.class) continue;
+            if (method.getName().equals("m")) start = true;
+            else if (method.getName().equals("l")) end = true;
+            else if (method.getName().equals("c")) day = true;
+        }
+        return start && end && day;
+    }
+
     static String accountGetterName(Class<?> owner) {
         for (Method method : owner.getDeclaredMethods()) {
             if (method.getName().equals("getSsoId")) return "getSsoId";
@@ -173,6 +215,11 @@ public final class OHealthSleepHook {
     private static Object accountOwner(ClassLoader hostLoader) {
         Object old = singletonOrNull("com.heytap.device.data.storage.DataRepositoryHelper", "Companion");
         if (old != null) return old;
+        try {
+            Class<?> direct = Class.forName(DIRECT_ACCOUNT, false, hostLoader);
+            Object account = direct.getMethod("p").invoke(null);
+            if (account != null) return account;
+        } catch (Throwable unavailable) { }
         try {
             Class<?> internal = Class.forName(
                     "com.heytap.health.account.impl.InternalImpl", false, hostLoader);
@@ -338,6 +385,19 @@ public final class OHealthSleepHook {
     }
 
     private static void hookHome() throws Exception {
+        int hooked = 0;
+        try {
+            hookLegacyHome();
+            hooked += 2;
+        } catch (ClassNotFoundException missing) { }
+        hooked += hookModernHome(TIME_CARD, "e");
+        hooked += hookModernHome(SCORE_CARD, "d");
+        hooked += hookModernHome(LAW_CARD, "e");
+        if (hooked == 0) throw new ClassNotFoundException("SleepHomeCard");
+        HookRuntime.log("OHEALTH_SLEEP_HOME_INSTALLED hooks=" + hooked);
+    }
+
+    private static void hookLegacyHome() throws Exception {
         Class<?> card = Class.forName(CARD, false, loader);
         XposedBridge.hookAllMethods(card, "onCommonBindViewHolder", new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam p) {
@@ -370,6 +430,33 @@ public final class OHealthSleepHook {
         });
     }
 
+    private static int hookModernHome(String className, String updateMethod) {
+        try {
+            Class<?> card = Class.forName(className, false, loader);
+            XC_MethodHook hook = new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam p) {
+                    restoreHome(p.thisObject);
+                }
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    if (!(p.thisObject instanceof View)) return;
+                    HOMES.put(p.thisObject, new Surface((View) p.thisObject));
+                    renderHome(p.thisObject);
+                }
+            };
+            int hooked = 0;
+            for (Method method : card.getDeclaredMethods()) {
+                if (!method.getName().equals(updateMethod)
+                        || method.getParameterCount() != 1
+                        || method.getParameterTypes()[0] == Context.class) continue;
+                XposedBridge.hookMethod(method, hook);
+                hooked++;
+            }
+            return hooked;
+        } catch (Throwable unavailable) {
+            return 0;
+        }
+    }
+
     private static void restoreHome(Object card) {
         Surface old = HOMES.get(card);
         if (old != null) old.restore();
@@ -382,38 +469,46 @@ public final class OHealthSleepHook {
     }
 
     private static void hookDay() throws Exception {
-        Class<?> holder = Class.forName(PAGE + "$ChartPageAdapter$ViewHolder", false, loader);
-        XposedBridge.hookAllMethods(holder, "init", new XC_MethodHook() {
-            @Override protected void beforeHookedMethod(MethodHookParam p) {
-                DaySurface old = DAYS.get(p.thisObject);
-                if (old != null) old.surface.restore();
-            }
-            @Override protected void afterHookedMethod(MethodHookParam p) {
-                DaySurface old = DAYS.get(p.thisObject);
-                if (old != null) {
-                    View root = (View) field(p.thisObject, "contentView");
-                    DAYS.put(p.thisObject, new DaySurface(new Surface(root), old.date));
-                    renderDay(p.thisObject);
-                }
-            }
-        });
-        XposedBridge.hookAllMethods(Class.forName(PAGE + "$ChartPageAdapter", false, loader), "instantiateItem", new XC_MethodHook() {
+        Class<?> adapter = Class.forName(PAGE + "$ChartPageAdapter", false, loader);
+        if (XposedBridge.hookAllMethods(adapter, "instantiateItem", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam p) {
                 if (!(p.getResult() instanceof View)) return;
                 View root = (View) p.getResult();
-                Object holder = root.getTag();
+                Object holder = root.getTag() == null ? root : root.getTag();
                 Object outer = field(p.thisObject, "this$0");
+                if (outer == null) outer = field(p.thisObject, "b");
                 Object dates = field(outer, "dayTimeList");
+                if (!(dates instanceof List)) dates = field(outer, "i");
                 if (!(dates instanceof List)) return;
                 int index = ((Number) p.args[1]).intValue();
                 if (index < 0 || index >= ((List<?>) dates).size()) return;
-                DaySurface old = DAYS.get(holder);
-                if (old != null) old.surface.restore();
                 long date = ((Number) ((List<?>) dates).get(index)).longValue();
                 DAYS.put(holder, new DaySurface(new Surface(root), date));
                 renderDay(holder);
             }
-        });
+        }).isEmpty()) {
+            throw new NoSuchMethodException("SleepDayViewPage2$ChartPageAdapter.instantiateItem");
+        }
+        boolean legacyHolder = false;
+        try {
+            Class<?> holder = Class.forName(PAGE + "$ChartPageAdapter$ViewHolder", false, loader);
+            XposedBridge.hookAllMethods(holder, "init", new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam p) {
+                    DaySurface old = DAYS.get(p.thisObject);
+                    if (old != null) old.surface.restore();
+                }
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    DaySurface old = DAYS.get(p.thisObject);
+                    if (old == null) return;
+                    Object root = field(p.thisObject, "contentView");
+                    if (!(root instanceof View)) return;
+                    DAYS.put(p.thisObject, new DaySurface(new Surface((View) root), old.date));
+                    renderDay(p.thisObject);
+                }
+            });
+            legacyHolder = true;
+        } catch (ClassNotFoundException missing) { }
+        HookRuntime.log("OHEALTH_SLEEP_DAY_INSTALLED legacyHolder=" + legacyHolder);
     }
 
     private static void renderDay(Object holder) {
@@ -434,34 +529,49 @@ public final class OHealthSleepHook {
     }
 
     private static void hookNavigation() throws Exception {
-        Class<?> loadClass;
-        boolean renamed = false;
+        Class<?> loadClass = null;
+        int mode = -1;
         try {
             loadClass = Class.forName(LOAD, false, loader);
+            mode = NAVIGATION_LEGACY;
         } catch (ClassNotFoundException missing) {
-            loadClass = Class.forName(LOAD_6117, false, loader);
-            renamed = true;
+            try {
+                loadClass = Class.forName(LOAD_6132, false, loader);
+                mode = NAVIGATION_MODERN;
+            } catch (ClassNotFoundException modernMissing) {
+                loadClass = Class.forName(LOAD_6117, false, loader);
+                mode = NAVIGATION_RENAMED;
+            }
         }
-        navigationRenamed = renamed;
-        final boolean isRenamed = renamed;
-        XposedBridge.hookAllMethods(loadClass, isRenamed ? "a" : "getAllDataList", new XC_MethodHook() {
+        navigationMode = mode;
+        final int selectedMode = mode;
+        XposedBridge.hookAllMethods(loadClass, mode == NAVIGATION_LEGACY ? "getAllDataList" : "a",
+                new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam p) {
                 if (p.args.length != 3) return;
+                if (!(p.args[0] instanceof Number) || !(p.args[1] instanceof Number)
+                        || !(p.args[2] instanceof Number)) return;
+                long start = ((Number) p.args[0]).longValue();
+                long end = ((Number) p.args[1]).longValue();
+                long selectedDate = ((Number) p.args[2]).longValue();
                 if (!refreshingNavigation) NAVIGATION.put(p.thisObject,
-                        new Navigation(((Number) p.args[0]).longValue(), ((Number) p.args[1]).longValue(), ((Number) p.args[2]).longValue()));
+                        new Navigation(start, end, selectedDate));
                 Cache data = available();
                 if (selected() && !data.dates.isEmpty()) {
-                    p.args[0] = Math.min(((Number) p.args[0]).longValue(), data.dates.get(0));
-                    p.args[1] = Math.max(((Number) p.args[1]).longValue(), data.dates.get(data.dates.size() - 1));
+                    start = Math.min(start, data.dates.get(0));
+                    end = Math.max(end, data.dates.get(data.dates.size() - 1));
                 }
-                p.args[2] = Math.max(((Number) p.args[0]).longValue(),
-                        Math.min(((Number) p.args[1]).longValue(), ((Number) p.args[2]).longValue()));
+                selectedDate = Math.max(start, Math.min(end, selectedDate));
+                p.args[0] = start;
+                p.args[1] = end;
+                p.args[2] = selectedDate;
             }
             @Override protected void afterHookedMethod(MethodHookParam p) {
                 if (p.args.length != 3) return;
-                Object control = field(p.thisObject, isRenamed ? "c" : "sleepDayControlModel");
+                Object control = field(p.thisObject,
+                        selectedMode == NAVIGATION_LEGACY ? "sleepDayControlModel" : "c");
                 if (control == null) return;
-                if (isRenamed) {
+                if (selectedMode != NAVIGATION_LEGACY) {
                     setLongField(control, "i", ((Number) p.args[0]).longValue());
                     setLongField(control, "j", ((Number) p.args[1]).longValue());
                 } else {
@@ -470,29 +580,71 @@ public final class OHealthSleepHook {
                 }
             }
         });
-        Class<?> dayCardClass = Class.forName(isRenamed ? DAY_CARD_6117 : DAY_CARD, false, loader);
-        XposedBridge.hookAllMethods(dayCardClass, isRenamed ? "n" : "refreshCardView", new XC_MethodHook() {
-            @Override protected void afterHookedMethod(MethodHookParam p) {
-                if (p.args.length != 1 || !(p.args[0] instanceof Long)) return;
-                Object fragment = field(p.thisObject, isRenamed ? "w" : "fragment");
-                Object load = XposedHelpers.callMethod(fragment, isRenamed ? "f0" : "getSleepDataLoadUtils");
-                Navigation navigation = NAVIGATION.get(load);
-                if (navigation != null) navigation.selectedDate = ((Number) field(p.thisObject,
-                        isRenamed ? "N" : "lastRefreshTimestamp")).longValue();
-            }
-        });
-        if (!isRenamed) {
-            XposedBridge.hookAllMethods(Class.forName("com.heytap.health.sleep.day.viewmodel.SleepDayControlModel", false, loader),
-                    "changeSelectTime", new XC_MethodHook() {
-                        @Override protected void afterHookedMethod(MethodHookParam p) {
-                            for (Map.Entry<Object, Navigation> entry : NAVIGATION.entrySet()) {
-                                if (field(entry.getKey(), "sleepDayControlModel") == p.thisObject) {
-                                    entry.getValue().selectedDate = ((Number) p.args[0]).longValue();
+        HookRuntime.log("OHEALTH_SLEEP_NAVIGATION_LOAD_INSTALLED mode=" + navigationModeName(mode));
+        try {
+            hookNavigationCard(mode);
+        } catch (Throwable unavailable) {
+            HookRuntime.log("OHEALTH_SLEEP_NAVIGATION_CARD_UNAVAILABLE mode="
+                    + navigationModeName(mode), unavailable);
+        }
+        if (mode == NAVIGATION_LEGACY) {
+            try {
+                XposedBridge.hookAllMethods(Class.forName(
+                        "com.heytap.health.sleep.day.viewmodel.SleepDayControlModel", false, loader),
+                        "changeSelectTime", new XC_MethodHook() {
+                            @Override protected void afterHookedMethod(MethodHookParam p) {
+                                for (Map.Entry<Object, Navigation> entry : NAVIGATION.entrySet()) {
+                                    if (field(entry.getKey(), "sleepDayControlModel") == p.thisObject) {
+                                        entry.getValue().selectedDate =
+                                                ((Number) p.args[0]).longValue();
+                                    }
                                 }
                             }
-                        }
-                    });
+                        });
+            } catch (Throwable unavailable) {
+                HookRuntime.log("OHEALTH_SLEEP_NAVIGATION_MODEL_UNAVAILABLE", unavailable);
+            }
         }
+    }
+
+    private static void hookNavigationCard(int mode) throws Exception {
+        String className = mode == NAVIGATION_LEGACY
+                ? DAY_CARD : mode == NAVIGATION_RENAMED ? DAY_CARD_6117 : DAY_CARD_6132;
+        String methodName = mode == NAVIGATION_LEGACY ? "refreshCardView" : "n";
+        Class<?> dayCardClass = Class.forName(className, false, loader);
+        if (XposedBridge.hookAllMethods(dayCardClass, methodName, new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                if (p.args.length != 1 || !(p.args[0] instanceof Number)) return;
+                long selectedDate = ((Number) p.args[0]).longValue();
+                Object fragment = field(p.thisObject,
+                        mode == NAVIGATION_LEGACY ? "fragment" : "w");
+                if (fragment == null) return;
+                String getter = mode == NAVIGATION_LEGACY
+                        ? "getSleepDataLoadUtils" : mode == NAVIGATION_RENAMED ? "f0" : "c0";
+                Object load;
+                try {
+                    load = XposedHelpers.callMethod(fragment, getter);
+                } catch (Throwable missing) {
+                    return;
+                }
+                Navigation navigation = NAVIGATION.get(load);
+                if (navigation == null) return;
+                String timestampField = mode == NAVIGATION_LEGACY
+                        ? "lastRefreshTimestamp" : mode == NAVIGATION_RENAMED ? "N" : "O";
+                Object timestamp = field(p.thisObject, timestampField);
+                if (timestamp instanceof Number) {
+                    selectedDate = ((Number) timestamp).longValue();
+                }
+                navigation.selectedDate = selectedDate;
+            }
+        }).isEmpty()) {
+            throw new NoSuchMethodException(className + "." + methodName);
+        }
+    }
+
+    private static String navigationModeName(int mode) {
+        return mode == NAVIGATION_LEGACY ? "legacy"
+                : mode == NAVIGATION_RENAMED ? "renamed" : "modern";
     }
 
     private static void hookToolbar() throws Exception {
@@ -521,14 +673,15 @@ public final class OHealthSleepHook {
             for (Map.Entry<Object, Navigation> entry : new ArrayList<>(NAVIGATION.entrySet())) {
                 try {
                     Navigation value = entry.getValue();
-                    if (navigationRenamed) {
-                        Object dates = XposedHelpers.callMethod(entry.getKey(), "a", value.start, value.end, value.selectedDate);
-                        XposedHelpers.callMethod(entry.getKey(), "b",
-                                XposedHelpers.getIntField(entry.getKey(), "j"), dates);
-                    } else {
+                    if (navigationMode == NAVIGATION_LEGACY) {
                         Object dates = XposedHelpers.callMethod(entry.getKey(), "getAllDataList", value.start, value.end, value.selectedDate);
                         XposedHelpers.callMethod(entry.getKey(), "updateChartData", dates,
                                 XposedHelpers.getIntField(entry.getKey(), "currentItemIndex"));
+                    } else {
+                        Object dates = XposedHelpers.callMethod(entry.getKey(), "a",
+                                value.start, value.end, value.selectedDate);
+                        XposedHelpers.callMethod(entry.getKey(), "b",
+                                XposedHelpers.getIntField(entry.getKey(), "j"), dates);
                     }
                 } catch (Throwable ignored) { }
             }

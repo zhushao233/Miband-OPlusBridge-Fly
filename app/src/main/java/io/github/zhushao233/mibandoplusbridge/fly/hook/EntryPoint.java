@@ -507,7 +507,9 @@ public final class EntryPoint extends XposedModule {
                 probe("OHEALTH_IMPORT_HOOK_INSTALLED");
             }
             case SLEEP_DELETE -> {
-                installSleepRowDelete(context, loader);
+                if (!installSleepRowDelete(context, loader)) {
+                    throw new NoSuchMethodException("SLEEP_DELETE");
+                }
                 probe("OHEALTH_SLEEP_DELETE_HOOKED");
             }
             case SLEEP_STAT_REPLACE -> {
@@ -548,47 +550,86 @@ public final class EntryPoint extends XposedModule {
      * Table 1010 delete returns 0 and removes nothing. This process owns the database,
      * so drop rows by start time. The caller's end is inclusive.
      */
-    private static void installSleepRowDelete(Context context, ClassLoader loader) {
+    private static boolean installSleepRowDelete(Context context, ClassLoader loader) {
         XC_MethodHook drop = new XC_MethodHook() {
-                    @Override protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-                        Object option = param.args[0];
-                        if (option == null) return;
-                        if ((Integer) option.getClass().getMethod("getDataTable").invoke(option)
-                                != OHealthSleepWriter.TABLE_SLEEP) return;
-                        String account = (String) option.getClass().getMethod("getSsoid").invoke(option);
-                        String device = (String) option.getClass().getMethod("getDeviceUniqueId").invoke(option);
-                        long start = (Long) option.getClass().getMethod("getStartTime").invoke(option);
-                        long end = (Long) option.getClass().getMethod("getEndTime").invoke(option);
-                        if (account == null || account.isBlank() || device == null || device.isBlank()
-                                || end < start) return;
-                        Class<?> dbClass = Class.forName(
-                                "com.heytap.databaseengineservice.db.AppDatabase", false, loader);
-                        Object database = appDatabase(dbClass, context);
-                        Object helper = database.getClass().getMethod("getOpenHelper").invoke(database);
-                        Object sqlite = helper.getClass().getMethod("getWritableDatabase").invoke(helper);
-                        try {
-                            Object removed = sqlite.getClass()
-                                    .getMethod("delete", String.class, String.class, String[].class)
-                                    .invoke(sqlite, "DBSleepTable",
-                                            "ssoid = ? AND device_unique_id = ?"
-                                                    + " AND start_time >= ? AND start_time <= ?",
-                                            new String[] {account, device,
-                                                    Long.toString(start), Long.toString(end)});
-                            int count = removed instanceof Integer ? (Integer) removed : 0;
-                            if (count > 0) {
-                                param.setResult(0);
-                            } else {
-                                HookRuntime.log("OHEALTH_SLEEP_DELETE_EMPTY");
-                            }
-                        } catch (Throwable sqlFailure) {
-                            HookRuntime.log("OHEALTH_SLEEP_DELETE_SQL_FAILED "
-                                    + sqlFailure.getClass().getSimpleName());
-                        }
-                    }
-                };
+            @Override protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                int removed = deleteSleepRows(context, loader,
+                        param.args.length == 0 ? null : param.args[0]);
+                if (removed > 0) param.setResult(0);
+            }
+        };
+        XC_MethodHook dropManager = new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                int removed = deleteSleepRows(context, loader,
+                        param.args.length == 0 ? null : param.args[0]);
+                if (removed > 0) {
+                    HookRuntime.log("OHEALTH_SLEEP_DELETE_MANAGER rows=" + removed);
+                }
+            }
+        };
         // 6.11.7 moved the shared store implementation to store.j and renamed delete to a().
-        if (hookSleepDelete(loader, "com.heytap.databaseengineservice.store.j", "a", drop)) return;
-        hookSleepDelete(loader, "com.heytap.databaseengineservice.store.SportDataStore", "delete", drop);
+        if (hookSleepDelete(loader, "com.heytap.databaseengineservice.store.j", "a", drop)) return true;
+        if (hookSleepManagerDelete(loader, dropManager)) return true;
+        return hookSleepDelete(loader,
+                "com.heytap.databaseengineservice.store.SportDataStore", "delete", drop);
+    }
+
+    private static int deleteSleepRows(Context context, ClassLoader loader, Object option)
+            throws Exception {
+        if (option == null) return -1;
+        int table;
+        try {
+            table = (Integer) option.getClass().getMethod("getDataTable").invoke(option);
+        } catch (Throwable unavailable) {
+            HookRuntime.log("OHEALTH_SLEEP_DELETE_OPTION_UNAVAILABLE");
+            return -1;
+        }
+        if (table != OHealthSleepWriter.TABLE_SLEEP) return -1;
+        String account = (String) option.getClass().getMethod("getSsoid").invoke(option);
+        String device = (String) option.getClass().getMethod("getDeviceUniqueId").invoke(option);
+        long start = (Long) option.getClass().getMethod("getStartTime").invoke(option);
+        long end = (Long) option.getClass().getMethod("getEndTime").invoke(option);
+        if (account == null || account.isBlank() || device == null || device.isBlank()
+                || end < start) {
+            return -1;
+        }
+        Class<?> dbClass = Class.forName(
+                "com.heytap.databaseengineservice.db.AppDatabase", false, loader);
+        Object database = appDatabase(dbClass, context);
+        Object helper = database.getClass().getMethod("getOpenHelper").invoke(database);
+        Object sqlite = helper.getClass().getMethod("getWritableDatabase").invoke(helper);
+        try {
+            Object removed = sqlite.getClass()
+                    .getMethod("delete", String.class, String.class, String[].class)
+                    .invoke(sqlite, "DBSleepTable",
+                            "ssoid = ? AND device_unique_id = ?"
+                                    + " AND start_time >= ? AND start_time <= ?",
+                            new String[] {account, device,
+                                    Long.toString(start), Long.toString(end)});
+            int count = removed instanceof Integer ? (Integer) removed : 0;
+            if (count > 0) return count;
+            HookRuntime.log("OHEALTH_SLEEP_DELETE_EMPTY");
+            return 0;
+        } catch (Throwable sqlFailure) {
+            HookRuntime.log("OHEALTH_SLEEP_DELETE_SQL_FAILED "
+                    + sqlFailure.getClass().getSimpleName());
+            return -1;
+        }
+    }
+
+    private static boolean hookSleepManagerDelete(ClassLoader loader, XC_MethodHook hook) {
+        String owner = "com.heytap.databaseengineservice.OIHealthManager";
+        String method = "deleteSportHealthData";
+        try {
+            XposedHelpers.findAndHookMethod(owner, loader, method,
+                    "com.heytap.databaseengine.option.DataDeleteOption",
+                    "com.heytap.databaseengine.callback.IDataOperateListener", hook);
+            HookRuntime.log("OHEALTH_SLEEP_DELETE_ANCHOR " + owner + "." + method);
+            return true;
+        } catch (Throwable missing) {
+            HookRuntime.log("OHEALTH_SLEEP_DELETE_ANCHOR_UNAVAILABLE " + owner + "." + method);
+            return false;
+        }
     }
 
     private static boolean hookSleepDelete(ClassLoader loader, String owner, String method, XC_MethodHook hook) {

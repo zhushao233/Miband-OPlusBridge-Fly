@@ -56,6 +56,7 @@ final class HostAnchorResolver {
     }
 
     private static final String WALLET = "com.heytap.health.wallet.utils.j";
+    private static final String DIRECT_ACCOUNT = "u0.b";
     private static final String INTERNAL = "com.heytap.health.account.impl.InternalImpl";
     private static final String ACCOUNT = "com.heytap.health.account.impl.manager.o";
     private static final String TOURIST = "com.heytap.health.base.tourist.TouristHelper";
@@ -73,11 +74,18 @@ final class HostAnchorResolver {
             "com.heytap.health.linkage.ui.DeviceWatchFaceItem";
     private static final String WATCH_FACE_ADAPTER =
             "com.heytap.health.device.tab.watchface.WatchFaceAdapter";
+    private static final String WATCH_FACE_ADAPTER_6132 =
+            "com.heytap.health.linkage.ui.DeviceWatchFaceAdapter";
+    private static final String WATCH_FACE_ROW_6132 = "zv.b0";
     private static final String SLEEP_CARD = "com.heytap.health.main.card.SleepCard";
     private static final String SLEEP_CARD_SERVICE =
             "com.heytap.health.sleep.service.homecard.SleepCardServiceImpl";
     private static final String SLEEP_TIME_CARD =
             "com.heytap.health.sleep.service.homecard.SleepTimeHomeCard";
+    private static final String SLEEP_SCORE_CARD =
+            "com.heytap.health.sleep.service.homecard.SleepScoreHomeCard";
+    private static final String SLEEP_LAW_CARD =
+            "com.heytap.health.sleep.service.homecard.SleepLawHomeCard";
     private static final String INSERT ="com.heytap.databaseengine.option.DataInsertOption";
 
     private HostAnchorResolver() {}
@@ -97,7 +105,9 @@ final class HostAnchorResolver {
         anchors.put(DEVICE_IMAGE_WATCH, deviceImageWatch(index));
         anchors.put(WATCH_FACE, watchFace(index));
         anchors.put(WEATHER, knownClass(WEATHER, index,
-                "com.heytap.weather.service.WeatherCloud2", "com.heytap.weather.service.h"));
+                "com.heytap.weather.service.WeatherCloud2",
+                "com.heytap.weather.service.f",
+                "com.heytap.weather.service.h"));
         anchors.put(DEVICE_CARD, knownClass(DEVICE_CARD, index,
                 "com.heytap.health.device.tab.controller.DeviceTabAdapterController",
                 "com.heytap.health.device.tab.bean.WearableDevice"));
@@ -115,9 +125,7 @@ final class HostAnchorResolver {
                 "com.heytap.health.watch.music.control.r",
                 "com.heytap.health.watch.music.control.SendInfoPresenter$Companion",
                 "com.heytap.health.watch.music.control.z"));
-        anchors.put(SLEEP_DELETE, knownClass(SLEEP_DELETE, index,
-                "com.heytap.databaseengineservice.store.j",
-                "com.heytap.databaseengineservice.store.SportDataStore"));
+        anchors.put(SLEEP_DELETE, sleepDelete(index));
         anchors.put(SLEEP_STAT_REPLACE, knownClass(SLEEP_STAT_REPLACE, index,
                 "com.heytap.databaseengineservice.store.stat.SleepStatProcess"));
         anchors.put(STEP_AGGREGATE, knownClass(STEP_AGGREGATE, index,
@@ -134,6 +142,7 @@ final class HostAnchorResolver {
         anchors.put(NOTIFICATION_ACCESS, knownClass(NOTIFICATION_ACCESS, index,
                 "com.heytap.health.watch.notification.NotificationListenerUtil",
                 "com.heytap.health.watch.notification.w0",
+                "com.heytap.health.watch.notification.x0",
                 "com.heytap.health.watch.notification.HealthNotificationRegisterCenter",
                 "com.heytap.health.watch.notification.d0"));
         anchors.put(DND, resolved(DND, "fallback", "", "", "module-broadcast"));
@@ -145,12 +154,17 @@ final class HostAnchorResolver {
     private static Anchor accountRestore(HostDexIndex index) {
         String wallet = "()Lcom/heytap/health/account/internal/IInternal;";
         String getAccount = "()Lcom/heytap/health/account/impl/manager/o;";
+        String directAccount = "()Lcom/heytap/health/account/IAccount;";
         String getSsoid = "()Ljava/lang/String;";
         boolean walletOk = index.hasMethod(WALLET, "b", wallet);
         boolean internalOk = index.hasMethod(INTERNAL, "getAccount", getAccount);
         boolean ssoidOk = index.hasMethod(ACCOUNT, "getSsoid", getSsoid);
         if (walletOk && internalOk && ssoidOk) {
             return resolved(ACCOUNT_RESTORE, "signature", WALLET, "b()", "wallet-internal-account");
+        }
+        if (index.hasMethod(DIRECT_ACCOUNT, "p", directAccount) && ssoidOk) {
+            return resolved(ACCOUNT_RESTORE, "signature", DIRECT_ACCOUNT, "p()",
+                    "direct-internal-account");
         }
         if (index.hasMethod(TOURIST, "getIsInTouristMode", "()Z")
                 && index.hasMethod(TOURIST, "setIsInTouristMode", "(Z)V")) {
@@ -162,6 +176,13 @@ final class HostAnchorResolver {
     }
 
     private static Anchor heytapContext(HostDexIndex index) {
+        if (index.hasField("ya.a", "INSTANCE", "Lya/a;")
+                && index.hasField("ya.a", "common", "Lya/c;")
+                && index.hasMethod("ya.c", "getApplicationContext",
+                        "()Landroid/content/Context;")) {
+            return resolved(HEYTAP_CONTEXT, "signature", "ya.a",
+                    "common.getApplicationContext()", "database-common-context");
+        }
         HostDexIndex.HostClass api = index.hostClass(SPORT_API);
         if (api != null) {
             String holderType = api.fields.get("mApiHolder");
@@ -183,6 +204,20 @@ final class HostAnchorResolver {
                     "legacy-heytap-context");
         }
         return missing(HEYTAP_CONTEXT, "context-holder");
+    }
+
+    private static Anchor sleepDelete(HostDexIndex index) {
+        String manager = "com.heytap.databaseengineservice.OIHealthManager";
+        String descriptor = "(Lcom/heytap/databaseengine/option/DataDeleteOption;"
+                + "Lcom/heytap/databaseengine/callback/IDataOperateListener;)V";
+        if (index.hasMethod(manager, "deleteSportHealthData", descriptor)) {
+            return resolved(SLEEP_DELETE, "signature", manager,
+                    "deleteSportHealthData(DataDeleteOption,IDataOperateListener)",
+                    "database-service-entry");
+        }
+        return knownClass(SLEEP_DELETE, index,
+                "com.heytap.databaseengineservice.store.j",
+                "com.heytap.databaseengineservice.store.SportDataStore");
     }
 
     private static Anchor insertSport(HostDexIndex index) {
@@ -227,6 +262,10 @@ final class HostAnchorResolver {
             return resolved(PANEL_INIT, "signature", PANEL_MODEL, "u(String,boolean,boolean)",
                     "renamed-panel-load");
         }
+        if (has(panel, "s", "(Ljava/lang/String;ZZ)Landroidx/lifecycle/MutableLiveData;")) {
+            return resolved(PANEL_INIT, "signature", PANEL_MODEL, "s(String,boolean,boolean)",
+                    "modern-panel-state-row");
+        }
         return missing(PANEL_INIT, "panel-init-method");
     }
 
@@ -236,6 +275,10 @@ final class HostAnchorResolver {
         if (has(panel, "showNewFunctionItem", "()Z") || has(panel, "showNewFunctionItem", "()V")) {
             return resolved(PANEL_FUNCTION, "literal", PANEL_ACTIVITY, "showNewFunctionItem",
                     "legacy-panel-function");
+        }
+        if (has(panel, "s6", "(Ljava/util/List;)V")) {
+            return resolved(PANEL_FUNCTION, "signature", PANEL_ACTIVITY, "s6(List)",
+                    "modern-panel-watchface-filter");
         }
         int candidates = 0;
         for (HostDexIndex.MethodSig method : panel.methods) {
@@ -264,6 +307,12 @@ final class HostAnchorResolver {
             return resolved(WATCH_FACE, "literal", WATCH_FACE_ITEM, "initData(Map)",
                     "legacy-watch-face-item");
         }
+        if (index.hasClass(WATCH_FACE_ADAPTER_6132) || index.hasClass(WATCH_FACE_ROW_6132)) {
+            String className = index.hasClass(WATCH_FACE_ADAPTER_6132)
+                    ? WATCH_FACE_ADAPTER_6132 : WATCH_FACE_ROW_6132;
+            return resolved(WATCH_FACE, "exact", className, "e(List)",
+                    "modern-watch-face-adapter");
+        }
         return missing(WATCH_FACE, "legacy-row-removed; adapter="
                 + index.hasClass(WATCH_FACE_ADAPTER));
     }
@@ -271,6 +320,18 @@ final class HostAnchorResolver {
     private static Anchor sleepHome(HostDexIndex index) {
         if (index.hasClass(SLEEP_CARD)) {
             return resolved(SLEEP_HOME, "exact", SLEEP_CARD, "", "class-present");
+        }
+        if (index.hasClass(SLEEP_TIME_CARD)) {
+            return resolved(SLEEP_HOME, "exact", SLEEP_TIME_CARD, "e",
+                    "modern-home-card");
+        }
+        if (index.hasClass(SLEEP_SCORE_CARD)) {
+            return resolved(SLEEP_HOME, "exact", SLEEP_SCORE_CARD, "d",
+                    "modern-home-card");
+        }
+        if (index.hasClass(SLEEP_LAW_CARD)) {
+            return resolved(SLEEP_HOME, "exact", SLEEP_LAW_CARD, "e",
+                    "modern-home-card");
         }
         return missing(SLEEP_HOME, "legacy-card-removed; service="
                 + index.hasClass(SLEEP_CARD_SERVICE)

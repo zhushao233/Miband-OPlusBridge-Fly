@@ -40,6 +40,8 @@ public final class OHealthFindPhoneHook {
             "com.heytap.health.settings.band.settings.MoreSettingsAdapter";
     private static final String MORE_SETTINGS_ITEM =
             "com.heytap.health.settings.band.settings.g";
+    private static final String MORE_SETTINGS_ITEM_6132 =
+            "com.heytap.health.settings.band.settings.f";
     private static final String FIND_WATCH_ACTIVITY =
             "com.heytap.wearable.watch.findwatch.FindWatchActivity";
     private static final String FIND_WATCH_MAC_EXTRA = "settingsDeviceMac";
@@ -61,6 +63,9 @@ public final class OHealthFindPhoneHook {
     private static boolean receiverInstalled;
     private static boolean rowInstalled;
     private static boolean settingsInstalled;
+    private static boolean settingsCreateInstalled;
+    private static boolean settingsBindInstalled;
+    private static boolean settingsClickInstalled;
     private static boolean findWatchActivityInstalled;
     private static Context appContext;
     private static Handler findWatchHandler;
@@ -94,41 +99,74 @@ public final class OHealthFindPhoneHook {
 
     private static synchronized boolean installMoreSettings(ClassLoader loader) {
         if (settingsInstalled) return true;
-        try {
-            XposedHelpers.findAndHookMethod(MORE_SETTINGS, loader, "onCreate",
-                    Bundle.class, new XC_MethodHook() {
-                        @Override protected void afterHookedMethod(MethodHookParam param) {
-                            addSettingsRow(param.thisObject, loader);
-                        }
-                    });
-            XposedHelpers.findAndHookMethod(MORE_SETTINGS_ADAPTER, loader, "onBindViewHolder",
-                    "androidx.recyclerview.widget.RecyclerView$ViewHolder", int.class,
-                    new XC_MethodHook() {
-                        @Override protected void afterHookedMethod(MethodHookParam param) {
-                            bindSettingsRow(param.thisObject, param.args[0], (Integer) param.args[1]);
-                        }
-                    });
-            XposedHelpers.findAndHookMethod(MORE_SETTINGS, loader, "onItemClick", int.class,
-                    new XC_MethodHook() {
-                        @Override protected void beforeHookedMethod(MethodHookParam param) {
-                            if ((Integer) param.args[0] != MORE_SETTINGS_FIND_TYPE) return;
-                            if (!ourSettingsBand(param.thisObject)) return;
-                            param.setResult(null);
-                            HookRuntime.log("FIND_WATCH row=MoreSettings");
-                            showFindWatch(param.thisObject);
-                        }
-                    });
-            settingsInstalled = true;
+        if (!settingsCreateInstalled) {
+            try {
+                XposedHelpers.findAndHookMethod(MORE_SETTINGS, loader, "onCreate",
+                        Bundle.class, new XC_MethodHook() {
+                            @Override protected void afterHookedMethod(MethodHookParam param) {
+                                addSettingsRow(param.thisObject, loader);
+                            }
+                        });
+                settingsCreateInstalled = true;
+            } catch (Throwable unavailable) {
+                HookRuntime.log("OHEALTH_FIND_SETTINGS_CREATE_UNAVAILABLE");
+            }
+        }
+        if (!settingsBindInstalled) {
+            try {
+                XposedHelpers.findAndHookMethod(MORE_SETTINGS_ADAPTER, loader, "onBindViewHolder",
+                        "androidx.recyclerview.widget.RecyclerView$ViewHolder", int.class,
+                        new XC_MethodHook() {
+                            @Override protected void afterHookedMethod(MethodHookParam param) {
+                                bindSettingsRow(param.thisObject, param.args[0], (Integer) param.args[1]);
+                            }
+                        });
+                settingsBindInstalled = true;
+            } catch (Throwable unavailable) {
+                HookRuntime.log("OHEALTH_FIND_SETTINGS_BIND_UNAVAILABLE");
+            }
+        }
+        if (!settingsClickInstalled) {
+            XC_MethodHook click = new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    if (!(param.args[0] instanceof Integer type)
+                            || type != MORE_SETTINGS_FIND_TYPE) {
+                        return;
+                    }
+                    if (!ourSettingsBand(param.thisObject)) return;
+                    param.setResult(null);
+                    HookRuntime.log("FIND_WATCH row=MoreSettings");
+                    showFindWatch(param.thisObject);
+                }
+            };
+            try {
+                XposedHelpers.findAndHookMethod(MORE_SETTINGS, loader, "L2",
+                        int.class, int.class, String.class, click);
+                settingsClickInstalled = true;
+            } catch (Throwable unavailable) {
+                try {
+                    XposedHelpers.findAndHookMethod(MORE_SETTINGS, loader, "onItemClick",
+                            int.class, click);
+                    settingsClickInstalled = true;
+                } catch (Throwable legacyUnavailable) {
+                    HookRuntime.log("OHEALTH_FIND_SETTINGS_CLICK_UNAVAILABLE");
+                }
+            }
+        }
+        settingsInstalled = settingsCreateInstalled
+                && settingsBindInstalled && settingsClickInstalled;
+        if (settingsInstalled) {
             HookRuntime.log("OHEALTH_FIND_SETTINGS_INSTALLED");
             return true;
-        } catch (Throwable unavailable) {
-            HookRuntime.log("OHEALTH_FIND_SETTINGS_UNAVAILABLE");
-            return false;
         }
+        HookRuntime.log("OHEALTH_FIND_SETTINGS_UNAVAILABLE");
+        return false;
     }
 
     private static synchronized boolean installFindWatchActivity(ClassLoader loader) {
         if (findWatchActivityInstalled) return true;
+        boolean contentInstalled = false;
+        boolean createInstalled = false;
         try {
             XposedHelpers.findAndHookMethod(FIND_WATCH_ACTIVITY, loader, "onCreate",
                     Bundle.class, new XC_MethodHook() {
@@ -136,6 +174,11 @@ public final class OHealthFindPhoneHook {
                             bindFindWatchActivity(param.thisObject);
                         }
                     });
+            createInstalled = true;
+        } catch (Throwable unavailable) {
+            HookRuntime.log("OHEALTH_FIND_WATCH_CREATE_UNAVAILABLE");
+        }
+        try {
             XposedHelpers.findAndHookMethod(FIND_WATCH_ACTIVITY, loader, "onBellClick",
                     View.class, new XC_MethodHook() {
                         @Override protected void beforeHookedMethod(MethodHookParam param) {
@@ -149,12 +192,11 @@ public final class OHealthFindPhoneHook {
                             }
                         }
                     });
-            XposedHelpers.findAndHookMethod(FIND_WATCH_ACTIVITY, loader, "d6",
-                    boolean.class, new XC_MethodHook() {
-                        @Override protected void beforeHookedMethod(MethodHookParam param) {
-                            if (ourFindWatchActivity(param.thisObject)) param.args[0] = true;
-                        }
-                    });
+            contentInstalled = true;
+        } catch (Throwable unavailable) {
+            HookRuntime.log("OHEALTH_FIND_WATCH_BELL_UNAVAILABLE");
+        }
+        try {
             XposedHelpers.findAndHookMethod(FIND_WATCH_ACTIVITY, loader, "onDestroy",
                     new XC_MethodHook() {
                         @Override protected void beforeHookedMethod(MethodHookParam param) {
@@ -163,13 +205,29 @@ public final class OHealthFindPhoneHook {
                             stopFindWatch(contextOf(param.thisObject), "activity-close");
                         }
                     });
-            findWatchActivityInstalled = true;
+        } catch (Throwable unavailable) {
+            HookRuntime.log("OHEALTH_FIND_WATCH_DESTROY_UNAVAILABLE");
+        }
+        for (String name : new String[]{"l6", "d6"}) {
+            try {
+                XposedHelpers.findAndHookMethod(FIND_WATCH_ACTIVITY, loader, name,
+                        boolean.class, new XC_MethodHook() {
+                            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                                if (ourFindWatchActivity(param.thisObject)) param.args[0] = true;
+                            }
+                        });
+                contentInstalled = true;
+                HookRuntime.log("OHEALTH_FIND_WATCH_CONTENT_INSTALLED method=" + name);
+                break;
+            } catch (Throwable unavailable) { }
+        }
+        findWatchActivityInstalled = createInstalled || contentInstalled;
+        if (findWatchActivityInstalled) {
             HookRuntime.log("OHEALTH_FIND_WATCH_ACTIVITY_INSTALLED");
             return true;
-        } catch (Throwable unavailable) {
-            HookRuntime.log("OHEALTH_FIND_WATCH_ACTIVITY_UNAVAILABLE");
-            return false;
         }
+        HookRuntime.log("OHEALTH_FIND_WATCH_ACTIVITY_UNAVAILABLE");
+        return false;
     }
 
     @SuppressWarnings("unchecked")
@@ -184,8 +242,7 @@ public final class OHealthFindPhoneHook {
             for (Object item : items) {
                 if (settingsType(item) == MORE_SETTINGS_FIND_TYPE) return;
             }
-            Object row = XposedHelpers.newInstance(
-                    XposedHelpers.findClass(MORE_SETTINGS_ITEM, loader), MORE_SETTINGS_FIND_TYPE);
+            Object row = newSettingsRow(loader, MORE_SETTINGS_FIND_TYPE);
             int insert = items.size();
             for (int i = 0; i < items.size(); i++) {
                 if (settingsType(items.get(i)) == MORE_SETTINGS_UNBIND_TYPE) {
@@ -199,6 +256,20 @@ public final class OHealthFindPhoneHook {
         } catch (Throwable unavailable) {
             HookRuntime.log("OHEALTH_FIND_SETTINGS_ROW_UNAVAILABLE");
         }
+    }
+
+    private static Object newSettingsRow(ClassLoader loader, int type) throws Exception {
+        for (String className : new String[]{MORE_SETTINGS_ITEM_6132, MORE_SETTINGS_ITEM}) {
+            try {
+                Class<?> itemClass = XposedHelpers.findClass(className, loader);
+                itemClass.getDeclaredField("a");
+                java.lang.reflect.Constructor<?> constructor =
+                        itemClass.getDeclaredConstructor(int.class);
+                constructor.setAccessible(true);
+                return constructor.newInstance(type);
+            } catch (Throwable missing) { }
+        }
+        throw new NoSuchMethodException("MORE_SETTINGS_ITEM");
     }
 
     private static void bindSettingsRow(Object adapter, Object holder, int position) {
@@ -382,9 +453,12 @@ public final class OHealthFindPhoneHook {
     }
 
     private static void forceFindWatchContent(Object activity) {
-        try {
-            XposedHelpers.callMethod(activity, "d6", true);
-        } catch (Throwable ignored) { }
+        for (String name : new String[]{"l6", "d6"}) {
+            try {
+                XposedHelpers.callMethod(activity, name, true);
+                return;
+            } catch (Throwable ignored) { }
+        }
     }
 
     private static void updateFindWatchActivity(Object activity) {
@@ -392,9 +466,12 @@ public final class OHealthFindPhoneHook {
         forceFindWatchContent(activity);
         int status = isFindingWatch()
                 ? FIND_WATCH_STATUS_RINGING : FIND_WATCH_STATUS_IDLE;
-        try {
-            XposedHelpers.callMethod(activity, "e6", status);
-        } catch (Throwable ignored) { }
+        for (String name : new String[]{"m6", "e6"}) {
+            try {
+                XposedHelpers.callMethod(activity, name, status);
+                return;
+            } catch (Throwable ignored) { }
+        }
     }
 
     private static Context contextOf(Object host) {
@@ -596,7 +673,16 @@ public final class OHealthFindPhoneHook {
                 info = XposedHelpers.callMethod(item, "getCurrSelectWearableDevice");
             } catch (Throwable renamed) {
                 Object controller = XposedHelpers.getObjectField(item, "i");
-                info = XposedHelpers.callMethod(controller, "k");
+                try {
+                    info = XposedHelpers.callMethod(controller, "k");
+                } catch (Throwable renamedAgain) {
+                    try {
+                        info = XposedHelpers.callMethod(controller, "l");
+                    } catch (Throwable modern) {
+                        Object row = XposedHelpers.callMethod(controller, "n");
+                        info = XposedHelpers.getObjectField(row, "a");
+                    }
+                }
             }
             if (info == null) return false;
             Object mac = XposedHelpers.callMethod(info, "getMac");

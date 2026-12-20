@@ -46,7 +46,23 @@ final class HostDexIndex {
             "com.heytap.health.linkage.ui.DeviceDetailsPanelActivity",
             "com.heytap.health.watchpair.view.WatchView",
             "com.heytap.health.linkage.ui.DeviceWatchFaceItem",
-            "com.heytap.health.linkage.ui.DeviceWatchFaceAdapter");
+            "com.heytap.health.linkage.ui.DeviceWatchFaceAdapter",
+            "u0.b",
+            "ki.q",
+            "ki.k",
+            "zc0.m",
+            "up.n",
+            "vp.e",
+            "vp.b",
+            "xm.g",
+            "com.heytap.health.device.flexadapter.FlexAdapter",
+            "com.heytap.health.devicemanager.lock.LockSortTreeSet",
+            "sn.a",
+            "sn.c",
+            "vn.c",
+            "zv.a0",
+            "zv.c0",
+            "zv.b0");
     private static final String WEARABLE = "com.heytap.health.device.tab.itemview.wearable.";
 
     record MethodSig(String name, String descriptor) {}

@@ -22,6 +22,7 @@ import java.lang.reflect.Method;
  */
 public final class OHealthAccountInitHook {
     private static final String MANAGER = "com.oplus.accountsdk.base.account.AcAccountManager";
+    private static final String[] WRAPPER_CANDIDATES = {"bh.e", "re.e"};
     private static volatile boolean installed;
     private static volatile boolean ready;
     private static volatile boolean replayPending;
@@ -164,13 +165,13 @@ public final class OHealthAccountInitHook {
     }
 
     /**
-     * OHealth's own init wrapper sets these flags after a verified init. The wrapper class is an
-     * obfuscated 6.11.x detail, so never touch it on older hosts or before AcAccountManager has
-     * produced its manager and host config.
+     * OHealth's own init wrapper sets these flags after a verified init. The wrapper class is a
+     * renamed host detail ({@code bh.e} in 6.11.x, {@code re.e} in 6.13.x), so never touch it on
+     * older hosts or before AcAccountManager has produced its manager and host config.
      */
-    private static boolean markInitialized(ClassLoader loader, boolean initVerified) {
-        boolean wrapperPresent = hasClass(loader, "bh.e");
-        if (!wrapperPresent) {
+    static boolean markInitialized(ClassLoader loader, boolean initVerified) {
+        Wrapper wrapper = wrapper(loader);
+        if (wrapper == null) {
             HookRuntime.log("OHEALTH_ACCOUNT_INIT_MARK_SKIPPED reason=wrapper-missing");
             return false;
         }
@@ -181,33 +182,38 @@ public final class OHealthAccountInitHook {
             return false;
         }
         try {
-            Class<?> wrapper = Class.forName("bh.e", false, loader);
-            java.lang.reflect.Field initializing = wrapper.getDeclaredField("a");
-            initializing.setAccessible(true);
-            Object running = initializing.get(null);
-            java.lang.reflect.Field initialized = wrapper.getDeclaredField("b");
-            initialized.setAccessible(true);
-            Object done = initialized.get(null);
-            boolean flagsPresent =
-                    running instanceof java.util.concurrent.atomic.AtomicBoolean
-                            && done instanceof java.util.concurrent.atomic.AtomicBoolean;
-            if (!markEligible(initVerified, wrapperPresent, flagsPresent)) {
+            return mark(wrapper, initVerified);
+        } catch (Throwable failure) {
+            HookRuntime.log("OHEALTH_ACCOUNT_INIT_MARK_FAILED "
+                    + failure.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    static boolean markWrapper(Class<?> type, boolean initVerified) {
+        if (type == null) return false;
+        return mark(wrapper(type, type.getName()), initVerified);
+    }
+
+    private static boolean mark(Wrapper wrapper, boolean initVerified) {
+        if (wrapper == null) {
+            HookRuntime.log("OHEALTH_ACCOUNT_INIT_MARK_SKIPPED reason=wrapper-missing");
+            return false;
+        }
+        try {
+            if (!markEligible(initVerified, true, true)) {
                 HookRuntime.log("OHEALTH_ACCOUNT_INIT_MARK_FAILED reason="
                         + (initVerified ? "wrapper-flags" : "unverified"));
                 return false;
             }
-            java.util.concurrent.atomic.AtomicBoolean starting =
-                    (java.util.concurrent.atomic.AtomicBoolean) running;
-            java.util.concurrent.atomic.AtomicBoolean finished =
-                    (java.util.concurrent.atomic.AtomicBoolean) done;
-            HookRuntime.log("OHEALTH_ACCOUNT_INIT_MARK_BEGIN");
-            starting.set(false);
-            finished.set(true);
-            if (starting.get() || !finished.get()) {
+            HookRuntime.log("OHEALTH_ACCOUNT_INIT_MARK_BEGIN wrapper=" + wrapper.name());
+            wrapper.initializing().set(false);
+            wrapper.initialized().set(true);
+            if (wrapper.initializing().get() || !wrapper.initialized().get()) {
                 HookRuntime.log("OHEALTH_ACCOUNT_INIT_MARK_FAILED reason=verify");
                 return false;
             }
-            HookRuntime.log("OHEALTH_ACCOUNT_INIT_MARKED");
+            HookRuntime.log("OHEALTH_ACCOUNT_INIT_MARKED wrapper=" + wrapper.name());
             return true;
         } catch (Throwable failure) {
             HookRuntime.log("OHEALTH_ACCOUNT_INIT_MARK_FAILED "
@@ -219,6 +225,58 @@ public final class OHealthAccountInitHook {
     static boolean markEligible(boolean initVerified, boolean wrapperPresent,
             boolean wrapperFlagsPresent) {
         return initVerified && wrapperPresent && wrapperFlagsPresent;
+    }
+
+    static boolean wrapperShape(boolean atomicFlags, boolean singleton) {
+        return atomicFlags && singleton;
+    }
+
+    private static Wrapper wrapper(ClassLoader loader) {
+        for (String name : WRAPPER_CANDIDATES) {
+            try {
+                Class<?> type = Class.forName(name, false, loader);
+                Wrapper wrapper = wrapper(type, name);
+                if (wrapper != null) return wrapper;
+            } catch (Throwable missing) { }
+        }
+        return null;
+    }
+
+    private static Wrapper wrapper(Class<?> type, String name) {
+        try {
+            Object running = staticField(type, "a");
+            Object done = staticField(type, "b");
+            boolean atomicFlags =
+                    running instanceof java.util.concurrent.atomic.AtomicBoolean
+                            && done instanceof java.util.concurrent.atomic.AtomicBoolean;
+            if (!wrapperShape(atomicFlags, singleton(type))) return null;
+            return new Wrapper(name,
+                    (java.util.concurrent.atomic.AtomicBoolean) running,
+                    (java.util.concurrent.atomic.AtomicBoolean) done);
+        } catch (Throwable missing) {
+            return null;
+        }
+    }
+
+    private static boolean singleton(Class<?> type) {
+        try {
+            java.lang.reflect.Field field = type.getDeclaredField("INSTANCE");
+            field.setAccessible(true);
+            return java.lang.reflect.Modifier.isStatic(field.getModifiers())
+                    && field.getType() == type && field.get(null) != null;
+        } catch (Throwable missing) {
+            return false;
+        }
+    }
+
+    private static Object staticField(Class<?> type, String name) throws IllegalAccessException {
+        try {
+            java.lang.reflect.Field field = type.getDeclaredField(name);
+            field.setAccessible(true);
+            return java.lang.reflect.Modifier.isStatic(field.getModifiers()) ? field.get(null) : null;
+        } catch (NoSuchFieldException missing) {
+            return null;
+        }
     }
 
     private static boolean initVerified(ClassLoader loader) {
@@ -252,6 +310,9 @@ public final class OHealthAccountInitHook {
         }
         return null;
     }
+
+    private record Wrapper(String name, java.util.concurrent.atomic.AtomicBoolean initializing,
+            java.util.concurrent.atomic.AtomicBoolean initialized) {}
 
     static boolean shouldReplaceContext(boolean passedAttached, boolean applicationAvailable) {
         return !passedAttached && applicationAvailable;

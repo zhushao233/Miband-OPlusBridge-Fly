@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
+import android.media.session.MediaController;
 import android.media.session.PlaybackState;
 import android.os.Bundle;
 import io.github.zhushao233.mibandoplusbridge.fly.hook.xposed.XC_MethodHook;
@@ -27,7 +28,6 @@ public final class OHealthMusicHook {
     private static final String MANAGER_6117 = "com.heytap.health.watch.music.control.r";
     private static final String SERVICE = "com.heytap.health.watch.music.control.MusicService";
     private static final String SERVICE_6117 = "com.heytap.health.watch.music.control.w";
-    private static final String HANDLER_6117 = "ay1.d";
     private static Context app;
     private static volatile boolean renamedBuild;
     private static int lastState = Integer.MIN_VALUE;
@@ -99,31 +99,26 @@ public final class OHealthMusicHook {
                 }
             });
             if (renamed) {
-                // 6.11.7 inlined sendTotalInfo/sendPlayState/sendPlayInfo/sendVolumeInfo into w.g() and ay1.d.a(Message).
                 XposedBridge.hookAllMethods(service, "g", new XC_MethodHook() {
                     @Override protected void beforeHookedMethod(MethodHookParam param) {
                         mirrorServiceState(param.thisObject, true, false);
                     }
                 });
-                Class<?> handlerClass = XposedHelpers.findClass(HANDLER_6117, loader);
-                java.lang.reflect.Method dispatch = handlerClass.getDeclaredMethod("a", android.os.Message.class);
-                dispatch.setAccessible(true);
-                XposedBridge.hookMethod(dispatch, new XC_MethodHook() {
-                    @Override protected void afterHookedMethod(MethodHookParam param) {
-                        if (param.args.length == 0 || !(param.args[0] instanceof android.os.Message msg)) return;
-                        int what = msg.what;
-                        if (what != 2 && what != 3 && what != 6) return;
-                        Object owner = XposedHelpers.getObjectField(param.thisObject, "b");
-                        if (!service.isInstance(owner)) return;
-                        mirrorServiceState(owner, what == 3, what == 6);
-                    }
-                });
             }
+            HookRuntime.log("MUSIC_HOOK_SERVICE_INSTALLED class=" + service.getSimpleName());
+        } catch (Throwable failure) {
+            HookRuntime.log("MUSIC_HOOK_SERVICE_UNAVAILABLE "
+                    + failure.getClass().getSimpleName());
+            trace("MUSIC_HOOK service-missing " + failure.getClass().getSimpleName());
+        }
+        try {
             // The manager's static block is what registers the media-session listener.
             // Nothing else loads it until an OPPO watch message arrives.
             XposedHelpers.getStaticObjectField(XposedHelpers.findClass(renamed ? MANAGER_6117 : MANAGER, loader), "INSTANCE");
+            HookRuntime.log("MUSIC_HOOK_MANAGER_INSTALLED");
         } catch (Throwable failure) {
-            HookRuntime.log("MUSIC native unavailable");
+            HookRuntime.log("MUSIC_HOOK_MANAGER_UNAVAILABLE "
+                    + failure.getClass().getSimpleName());
             trace("MUSIC_HOOK manager-missing " + failure.getClass().getSimpleName());
         }
     }
@@ -233,8 +228,7 @@ public final class OHealthMusicHook {
             if (!renamedBuild) {
                 XposedHelpers.callMethod(service, "onRequestTotalInfo");
             } else {
-                android.os.Handler handler = (android.os.Handler) XposedHelpers.getObjectField(service, "c");
-                handler.sendEmptyMessage(7);
+                XposedHelpers.callMethod(service, "d");
             }
         } catch (Throwable failure) {
             HookRuntime.log("MUSIC native unavailable");
@@ -242,19 +236,36 @@ public final class OHealthMusicHook {
     }
 
     private static void key(ClassLoader loader, int key, int requestedPercent) {
-        Object listener = listener(loader);
-        if (listener == null || app == null) {
+        if (app == null) {
             HookRuntime.log("MUSIC native unavailable");
             return;
         }
         try {
             if (key == 5) {
                 AudioManager audio = app.getSystemService(AudioManager.class);
-                int current = audio == null ? 0 : BandMusicCommand.percent(
+                if (audio == null) {
+                    HookRuntime.log("MUSIC native unavailable");
+                    return;
+                }
+                if (!renamedBuild) {
+                    Object listener = listener(loader);
+                    if (listener == null) {
+                        HookRuntime.log("MUSIC native unavailable");
+                        return;
+                    }
+                    int current = BandMusicCommand.percent(
+                            audio.getStreamVolume(AudioManager.STREAM_MUSIC),
+                            audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+                    XposedHelpers.callMethod(listener, "adjustVolume",
+                            requestedPercent > current ? 1 : -1);
+                    return;
+                }
+                int current = BandMusicCommand.percent(
                         audio.getStreamVolume(AudioManager.STREAM_MUSIC),
                         audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
-                XposedHelpers.callMethod(listener, renamedBuild ? "j" : "adjustVolume",
-                        requestedPercent > current ? 1 : -1);
+                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                        requestedPercent > current ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER,
+                        0);
             } else {
                 int code = switch (key) {
                     case 0 -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY;
@@ -265,19 +276,44 @@ public final class OHealthMusicHook {
                 };
                 if (code < 0) return;
                 if (!renamedBuild) {
+                    Object listener = listener(loader);
+                    if (listener == null) {
+                        HookRuntime.log("MUSIC native unavailable");
+                        return;
+                    }
                     XposedHelpers.callMethod(listener, "dispatchMediaKeyEvent", code);
                 } else {
-                    XposedHelpers.callMethod(listener, "k");
-                    Object service = XposedHelpers.getObjectField(listener, "b");
-                    if (service == null) return;
-                    android.os.Handler handler = (android.os.Handler) XposedHelpers.getObjectField(service, "c");
-                    android.os.Message msg = handler.obtainMessage(5);
-                    msg.arg1 = code;
-                    handler.sendMessage(msg);
+                    MediaController controller = mediaController(service(loader));
+                    if (controller == null) {
+                        HookRuntime.log("MUSIC native unavailable");
+                        return;
+                    }
+                    MediaController.TransportControls transport = controller.getTransportControls();
+                    switch (key) {
+                        case 0 -> transport.play();
+                        case 1 -> transport.pause();
+                        case 3 -> transport.skipToPrevious();
+                        case 4 -> transport.skipToNext();
+                        default -> { }
+                    }
                 }
             }
         } catch (Throwable failure) {
             HookRuntime.log("MUSIC native unavailable");
+        }
+    }
+
+    private static MediaController mediaController(Object service) {
+        if (service == null) return null;
+        try {
+            Object wrapper = XposedHelpers.getObjectField(service, "i");
+            if (wrapper == null) return null;
+            Object raw = XposedHelpers.getObjectField(wrapper, "c");
+            if (raw instanceof MediaController controller) return controller;
+            Object called = XposedHelpers.callMethod(wrapper, "b");
+            return called instanceof MediaController controller ? controller : null;
+        } catch (Throwable failure) {
+            return null;
         }
     }
 

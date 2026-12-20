@@ -10,28 +10,35 @@ import java.lang.reflect.Method;
  */
 final class OHealthAccountBridge {
     private static final String WALLET = "com.heytap.health.wallet.utils.j";
+    private static final String DIRECT_ACCOUNT = "u0.b";
     private static final String INTERNAL = "com.heytap.health.account.impl.InternalImpl";
     private static final String ACCOUNT = "com.heytap.health.account.impl.manager.o";
     private static final String PREFS = "com.heytap.health.base.sp.k0";
     private static final String AC_UTILS = "com.badlogic.gdx.scenes.scene2d.ui.o";
+    private static final String AC_UTILS_6132 = "i71.a";
+    private static final String TOURIST_STATUS = "ki.q";
 
-    private final Method walletInternal;
+    private final Method accountEntry;
+    private final boolean entryReturnsAccount;
     private final Method getAccount;
     private final Method ssoid;
     private final Method acState;
+    private final Method touristStatus;
     private final Method prefsDefault;
     private final Method prefsString;
     private final Method prefsBoolean;
     private final String unavailable;
     private volatile String lastReason = "no-read";
 
-    private OHealthAccountBridge(Method walletInternal, Method getAccount, Method ssoid,
-            Method acState, Method prefsDefault, Method prefsString, Method prefsBoolean,
-            String unavailable) {
-        this.walletInternal = walletInternal;
+    private OHealthAccountBridge(Method accountEntry, boolean entryReturnsAccount,
+            Method getAccount, Method ssoid, Method acState, Method touristStatus,
+            Method prefsDefault, Method prefsString, Method prefsBoolean, String unavailable) {
+        this.accountEntry = accountEntry;
+        this.entryReturnsAccount = entryReturnsAccount;
         this.getAccount = getAccount;
         this.ssoid = ssoid;
         this.acState = acState;
+        this.touristStatus = touristStatus;
         this.prefsDefault = prefsDefault;
         this.prefsString = prefsString;
         this.prefsBoolean = prefsBoolean;
@@ -40,36 +47,52 @@ final class OHealthAccountBridge {
 
     static OHealthAccountBridge resolve(ClassLoader loader) {
         Method wallet = null;
+        Method direct = null;
+        boolean directReturnsAccount = false;
         Method account = null;
         Method ssoid = null;
         Method acState = null;
+        Method touristStatus = null;
         Method prefs = null;
         Method prefsString = null;
         Method prefsBoolean = null;
         String unavailable = null;
         try {
-            Class<?> walletClass = Class.forName(WALLET, false, loader);
-            wallet = walletClass.getMethod("b");
-            Class<?> internalClass = Class.forName(INTERNAL, false, loader);
-            account = internalClass.getMethod("getAccount");
             Class<?> accountClass = Class.forName(ACCOUNT, false, loader);
             ssoid = accountClass.getMethod("getSsoid");
             Class<?> prefsClass = Class.forName(PREFS, false, loader);
             prefs = prefsClass.getMethod("j");
             prefsString = prefsClass.getMethod("q", String.class);
             prefsBoolean = prefsClass.getMethod("f", String.class, boolean.class);
+            try {
+                Class<?> walletClass = Class.forName(WALLET, false, loader);
+                wallet = walletClass.getMethod("b");
+                Class<?> internalClass = Class.forName(INTERNAL, false, loader);
+                account = internalClass.getMethod("getAccount");
+            } catch (ReflectiveOperationException | LinkageError oldEntryMissing) {
+                Class<?> directClass = Class.forName(DIRECT_ACCOUNT, false, loader);
+                direct = directClass.getMethod("p");
+                Class<?> returned = direct.getReturnType();
+                if (!returned.isAssignableFrom(accountClass)) {
+                    throw new NoSuchMethodException(DIRECT_ACCOUNT + ".p()");
+                }
+                directReturnsAccount = true;
+            }
         } catch (ReflectiveOperationException | LinkageError missing) {
             unavailable = missing.getClass().getSimpleName() + ":" + missing.getMessage();
         }
+        acState = resolveAcState(loader);
         try {
-            acState = Class.forName(AC_UTILS, false, loader).getMethod("w", Context.class);
+            touristStatus = Class.forName(TOURIST_STATUS, false, loader).getMethod("b");
         } catch (ReflectiveOperationException | LinkageError ignored) { }
-        return new OHealthAccountBridge(wallet, account, ssoid, acState, prefs, prefsString,
-                prefsBoolean, unavailable);
+        return new OHealthAccountBridge(direct != null ? direct : wallet,
+                directReturnsAccount, account, ssoid, acState, touristStatus, prefs,
+                prefsString, prefsBoolean, unavailable);
     }
 
     boolean modern() {
-        return unavailable == null && walletInternal != null && getAccount != null
+        return unavailable == null && accountEntry != null
+                && (entryReturnsAccount || getAccount != null)
                 && ssoid != null && prefsDefault != null;
     }
 
@@ -88,7 +111,7 @@ final class OHealthAccountBridge {
             if (account == null) return null;
             Object value = ssoid.invoke(account);
             if (value instanceof String text && !text.isBlank()) {
-                lastReason = "account-object";
+                lastReason = entryReturnsAccount ? "direct-account" : "account-object";
                 return text;
             }
             lastReason = "empty-account";
@@ -106,12 +129,13 @@ final class OHealthAccountBridge {
             return null;
         }
         try {
-            Object internal = walletInternal.invoke(null);
-            if (internal == null) {
-                lastReason = "no-internal";
+            Object entry = accountEntry.invoke(null);
+            if (entry == null) {
+                lastReason = entryReturnsAccount ? "no-account" : "no-internal";
                 return null;
             }
-            Object account = accountGetter(internal).invoke(internal);
+            if (entryReturnsAccount) return entry;
+            Object account = accountGetter(entry).invoke(entry);
             if (account == null) {
                 lastReason = "no-account";
                 return null;
@@ -144,6 +168,11 @@ final class OHealthAccountBridge {
     }
 
     boolean touristMode() {
+        if (touristStatus != null) {
+            try {
+                return Boolean.TRUE.equals(touristStatus.invoke(null));
+            } catch (Throwable ignored) { }
+        }
         if (prefsDefault == null || prefsBoolean == null) return false;
         try {
             Object value = prefsBoolean.invoke(prefsDefault.invoke(null), "tourist_mode", false);
@@ -180,6 +209,26 @@ final class OHealthAccountBridge {
 
     static boolean acLogin(int state) {
         return state == 1;
+    }
+
+    static Method resolveAcState(ClassLoader loader) {
+        for (String[] candidate : new String[][]{{AC_UTILS, "w"}, {AC_UTILS_6132, "p"}}) {
+            try {
+                Method method = acStateMethod(
+                        Class.forName(candidate[0], false, loader), candidate[1]);
+                if (method != null) return method;
+            } catch (ReflectiveOperationException | LinkageError ignored) { }
+        }
+        return null;
+    }
+
+    static Method acStateMethod(Class<?> type, String name) {
+        try {
+            Method method = type.getMethod(name, Context.class);
+            return method.getReturnType() == int.class ? method : null;
+        } catch (ReflectiveOperationException | LinkageError ignored) {
+            return null;
+        }
     }
 
     String lastReason() {

@@ -491,6 +491,9 @@ public final class OHealthHealthImportHook {
         // and sk.q.m(Z) writes tourist_mode, then clears user_ssoid.
         hookBooleanSetter("sk.k", "p", keep, "TouristFacade");
         hookBooleanSetter("sk.q", "m", keep, "TouristStatus");
+        // 6.13.x renamed the same facade and status classes again.
+        hookBooleanSetter("ki.k", "o", keep, "TouristFacade");
+        hookBooleanSetter("ki.q", "m", keep, "TouristStatus");
     }
 
     private void hookTouristSetter(String className, XC_MethodHook keep) {

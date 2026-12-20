@@ -29,20 +29,29 @@ public final class OHealthWeatherHook {
     public static void install(Context context, ClassLoader loader) throws Exception {
         if (!HOST.equals(android.app.Application.getProcessName())) return;
         Class<?> consumerType = Class.forName("io.reactivex.rxjava3.functions.Consumer", false, loader);
-        java.lang.reflect.Method fetchMethod;
-        Object source;
+        java.lang.reflect.Method fetchMethod = null;
+        Object source = null;
         try {
             Class<?> cloud = Class.forName("com.heytap.weather.service.WeatherCloud2", false, loader);
             fetchMethod = cloud.getDeclaredMethod("getWeatherDetailByCoordinate", String.class, String.class,
                     String.class, consumerType, consumerType);
             source = cloud.getField("INSTANCE").get(null);
-        } catch (ClassNotFoundException renamed) {
-            Class<?> cloud = Class.forName("com.heytap.weather.service.h", false, loader);
-            fetchMethod = cloud.getDeclaredMethod("f", String.class, String.class,
-                    String.class, consumerType, consumerType);
-            source = java.lang.reflect.Modifier.isStatic(fetchMethod.getModifiers())
-                    ? null : cloud.getField("INSTANCE").get(null);
+        } catch (Throwable originalMissing) {
+            for (String name : new String[]{
+                    "com.heytap.weather.service.f", "com.heytap.weather.service.h"}) {
+                try {
+                    Class<?> cloud = Class.forName(name, false, loader);
+                    java.lang.reflect.Method candidate = cloud.getDeclaredMethod("f",
+                            String.class, String.class, String.class, consumerType, consumerType);
+                    Object target = java.lang.reflect.Modifier.isStatic(candidate.getModifiers())
+                            ? null : cloud.getField("INSTANCE").get(null);
+                    fetchMethod = candidate;
+                    source = target;
+                    break;
+                } catch (Throwable renamed) { }
+            }
         }
+        if (fetchMethod == null) throw new ClassNotFoundException("WeatherDetailSource");
         fetchMethod.setAccessible(true);
         final java.lang.reflect.Method fetch = fetchMethod;
         final Object fetchTarget = source;

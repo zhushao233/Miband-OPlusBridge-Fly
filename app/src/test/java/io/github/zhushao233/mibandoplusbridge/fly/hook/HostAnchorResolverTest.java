@@ -57,6 +57,26 @@ public final class HostAnchorResolverTest {
         assertTrue(function.evidence(), function.evidence().contains("legacy-method-removed"));
     }
 
+    @Test public void modernPanelStateResolvesPanelInit() {
+        HostAnchorResolver.Anchor init = HostAnchorResolver.resolve(indexWithMethod(
+                "com.heytap.health.linkage.ui.DeviceDetailsViewModel", "s",
+                "(Ljava/lang/String;ZZ)Landroidx/lifecycle/MutableLiveData;"))
+                .get(HostAnchorResolver.PANEL_INIT);
+
+        assertEquals(HostAnchorResolver.State.RESOLVED, init.state());
+        assertEquals("s(String,boolean,boolean)", init.member());
+        assertTrue(init.evidence().contains("modern-panel-state-row"));
+    }
+
+    @Test public void notificationAccess6132Resolves() throws Exception {
+        HostAnchorResolver.Anchor access = HostAnchorResolver.resolve(index(TestDex.dex(
+                "Lcom/heytap/health/watch/notification/x0;")))
+                .get(HostAnchorResolver.NOTIFICATION_ACCESS);
+
+        assertEquals(HostAnchorResolver.State.RESOLVED, access.state());
+        assertEquals("com.heytap.health.watch.notification.x0", access.className());
+    }
+
     @Test public void removedWatchFaceRowStaysMissing() throws Exception {
         HostDexIndex index = index(TestDex.dex(
                 "Lcom/heytap/health/device/tab/watchface/WatchFaceAdapter;"));
@@ -65,6 +85,15 @@ public final class HostAnchorResolverTest {
 
         assertEquals(HostAnchorResolver.State.MISSING, face.state());
         assertTrue(face.evidence().contains("adapter=true"));
+    }
+
+    @Test public void modernWatchFaceAdapterResolves() throws Exception {
+        HostAnchorResolver.Anchor face = HostAnchorResolver.resolve(index(TestDex.dex(
+                "Lcom/heytap/health/linkage/ui/DeviceWatchFaceAdapter;")))
+                .get(HostAnchorResolver.WATCH_FACE);
+
+        assertEquals(HostAnchorResolver.State.RESOLVED, face.state());
+        assertTrue(face.evidence().contains("modern-watch-face-adapter"));
     }
 
     @Test public void legacyFindRowsResolveBeforeDynamicScan() throws Exception {
@@ -129,20 +158,33 @@ public final class HostAnchorResolverTest {
         assertEquals(HostAnchorResolver.State.MISSING, row.state());
     }
 
-    @Test public void legacySleepCardStillResolvesAndModernClassesStayMissing() throws Exception {
+    @Test public void legacySleepCardStillResolves() throws Exception {
         HostDexIndex legacy = index(TestDex.dex(
                 "Lcom/heytap/health/main/card/SleepCard;"));
         assertEquals(HostAnchorResolver.State.RESOLVED, HostAnchorResolver.resolve(legacy)
                 .get(HostAnchorResolver.SLEEP_HOME).state());
+    }
 
+    @Test public void modernSleepHomeCardResolves() throws Exception {
         HostDexIndex modern = index(TestDex.dex(
                 "Lcom/heytap/health/sleep/service/homecard/SleepCardServiceImpl;",
                 "Lcom/heytap/health/sleep/service/homecard/SleepTimeHomeCard;"));
         HostAnchorResolver.Anchor home = HostAnchorResolver.resolve(modern)
                 .get(HostAnchorResolver.SLEEP_HOME);
-        assertEquals(HostAnchorResolver.State.MISSING, home.state());
-        assertTrue(home.evidence().contains("service=true"));
-        assertTrue(home.evidence().contains("card=true"));
+        assertEquals(HostAnchorResolver.State.RESOLVED, home.state());
+        assertEquals("com.heytap.health.sleep.service.homecard.SleepTimeHomeCard",
+                home.className());
+        assertTrue(home.evidence().contains("modern-home-card"));
+    }
+
+    @Test public void modernSleepScoreCardFallbackResolves() throws Exception {
+        HostDexIndex modern = index(TestDex.dex(
+                "Lcom/heytap/health/sleep/service/homecard/SleepScoreHomeCard;"));
+        HostAnchorResolver.Anchor home = HostAnchorResolver.resolve(modern)
+                .get(HostAnchorResolver.SLEEP_HOME);
+        assertEquals(HostAnchorResolver.State.RESOLVED, home.state());
+        assertEquals("com.heytap.health.sleep.service.homecard.SleepScoreHomeCard",
+                home.className());
     }
 
     private static HostDexIndex index(byte[] dex) throws Exception {
@@ -152,10 +194,15 @@ public final class HostAnchorResolverTest {
     }
 
     private static HostDexIndex indexWithMethod(String className, String methodName) {
+        return indexWithMethod(className, methodName, "()V");
+    }
+
+    private static HostDexIndex indexWithMethod(String className, String methodName,
+            String descriptor) {
         HostDexIndex index = new HostDexIndex();
         index.classNames.add(className);
         HostDexIndex.HostClass row = new HostDexIndex.HostClass(className);
-        row.methods.add(new HostDexIndex.MethodSig(methodName, "()V"));
+        row.methods.add(new HostDexIndex.MethodSig(methodName, descriptor));
         index.classes.put(className, row);
         return index;
     }
