@@ -1410,6 +1410,11 @@ public final class SppDiagnosticClient implements AutoCloseable {
                 progress.accept("HISTORY_FRAGMENT_RECEIVED");
             } catch (IllegalArgumentException malformed) {
                 history.reset();
+                String reason = malformed.getMessage();
+                if (reason == null || reason.isBlank()) {
+                    reason = malformed.getClass().getSimpleName();
+                }
+                SessionLog.line(context, "history fragment rejected " + reason);
                 progress.accept("HISTORY_FILE_REJECTED");
             } finally {
                 Arrays.fill(plain, (byte) 0);

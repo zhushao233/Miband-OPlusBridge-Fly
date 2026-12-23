@@ -53,6 +53,35 @@ public final class BandHistoryParserTest {
                 changedHeartRate.get(1).sourceFingerprint);
     }
 
+    @Test public void dailySummaryVersion4CarriesStepsAndRestingHeart() throws Exception {
+        var measurements = parser().parseFile(file(4, (0 << 2) | 1, reportV4Body(2052)))
+                .measurements;
+        assertEquals(2, measurements.size());
+        var daily = measurements.get(0);
+        assertEquals("steps_day", daily.kind);
+        assertEquals(2052, daily.value.intValue());
+        assertEquals(Integer.valueOf(183), daily.calories);
+        assertEquals(Integer.valueOf(4), daily.moveAbout);
+        assertNull(daily.distance);
+        var resting = measurements.get(1);
+        assertEquals("heart_rate", resting.kind);
+        assertEquals(70, resting.value.intValue());
+        assertEquals("resting", resting.measurementMode);
+        assertEquals("+05:30", resting.timezone);
+
+        byte[] body = reportV4Body(2052);
+        var shorter = parser().parseFile(file(4, (0 << 2) | 1,
+                Arrays.copyOf(body, 4 + 25))).measurements;
+        assertEquals(2, shorter.size());
+        assertEquals(2052, shorter.get(0).value.intValue());
+
+        byte[] unpadded = Arrays.copyOfRange(body, 1, body.length);
+        var repaired = parser().parseFile(unpaddedFile(4, (0 << 2) | 1, unpadded))
+                .measurements;
+        assertEquals(2, repaired.size());
+        assertEquals(2052, repaired.get(0).value.intValue());
+    }
+
     @Test public void dailyReportCarriesCaloriesAndStandHours() throws Exception {
         byte[] body = reportBody(2052);
         put16(body, 9, 183);
@@ -759,6 +788,16 @@ public final class BandHistoryParserTest {
         put32(inverted, 7, sleepStart - 1);
         assertEquals("INVALID_SLEEP_INTERVAL",
                 parser().parseFile(file(4, (8 << 2) | 1, inverted)).parseStatus);
+        var redmiBand4 = parser().parseFile(file(4, 8 << 2, sleepV4(0, true))).measurements;
+        assertEquals(6, redmiBand4.size());
+        assertEquals("sleep_interval", redmiBand4.get(0).kind);
+        assertEquals(2, redmiBand4.stream()
+                .filter(item -> "sleep_stage".equals(item.kind)).count());
+        byte[] unpadded = sleepV4(0, true);
+        var repaired = parser().parseFile(unpaddedFile(4, 8 << 2,
+                Arrays.copyOfRange(unpadded, 1, unpadded.length))).measurements;
+        assertEquals(6, repaired.size());
+        assertEquals("sleep_interval", repaired.get(0).kind);
     }
 
     @Test public void sleepTlvType10DecodesAndAggregatesMinuteSleepBreath() throws Exception {
@@ -945,10 +984,35 @@ public final class BandHistoryParserTest {
         return data;
     }
 
+    private static byte[] reportV4Body(int steps) {
+        byte[] data = new byte[4 + 41];
+        data[1] = (byte) 0x90; // totalStepsValid and resting-heart-rate valid.
+        put32(data, 4, steps);
+        put16(data, 8, 183);
+        data[11] = 70;
+        data[26] = 0x0c;
+        data[27] = 0x30;
+        return data;
+    }
+
     private static byte[] file(int version, int fileType, byte[] data) {
         byte[] bytes = new byte[7 + data.length + 4];
         put32(bytes, 0, START_SECONDS);
         bytes[4] = 22; // +05:30, synthetic fixed offset
+        bytes[5] = (byte) version;
+        bytes[6] = (byte) fileType;
+        System.arraycopy(data, 0, bytes, 7, data.length);
+        CRC32 crc = new CRC32();
+        crc.update(bytes, 0, bytes.length - 4);
+        put32(bytes, bytes.length - 4, (int) crc.getValue());
+        return bytes;
+    }
+
+    /** File with no padding byte between the 7-byte file id and the body. */
+    private static byte[] unpaddedFile(int version, int fileType, byte[] data) {
+        byte[] bytes = new byte[7 + data.length + 4];
+        put32(bytes, 0, START_SECONDS);
+        bytes[4] = 22;
         bytes[5] = (byte) version;
         bytes[6] = (byte) fileType;
         System.arraycopy(data, 0, bytes, 7, data.length);

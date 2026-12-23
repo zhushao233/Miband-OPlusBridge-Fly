@@ -23,6 +23,7 @@ public final class BandHistoryParser {
     private static final int MAX_FILE_BYTES = 1024 * 1024;
     private static final int FILE_ID_BYTES = 7;
     private static final int REPORT_BYTES = 53;
+    private static final int REPORT_V4_REQUIRED_BYTES = 25;
     private static final long MINUTE_MS = 60_000L;
     private static final byte[] STEPS_INTERVAL = "steps_interval".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] STEPS_DAY = "steps_day".getBytes(StandardCharsets.US_ASCII);
@@ -124,13 +125,52 @@ public final class BandHistoryParser {
         int fileType = descriptor & 3;
         int dailyType = (descriptor & 0x7f) >>> 2;
         int version = bytes[5] & 0xff;
+        // The file id is seven bytes and is normally followed by a zero padding byte.
+        // Some Redmi Band 4 files omit it. A nonzero byte 7 proves the padding is absent;
+        // a zero byte 7 is ambiguous, so a failed padded parse is retried unpadded.
+        if (bytes[7] != 0) {
+            FileResult repaired = decodeFileBody(insertPadding(bytes), bytes);
+            if ("PARSED".equals(repaired.parseStatus)) return repaired;
+            return new FileResult(bytes, List.of(), "UNSUPPORTED_HISTORY_ENCODING");
+        }
+        FileResult normal = null;
+        IllegalArgumentException normalFailure = null;
+        try {
+            normal = decodeFileBody(bytes, bytes);
+            if ("PARSED".equals(normal.parseStatus)) return normal;
+        } catch (IllegalArgumentException malformed) {
+            normalFailure = malformed;
+        }
+        FileResult repaired = null;
+        IllegalArgumentException repairFailure = null;
+        try {
+            repaired = decodeFileBody(insertPadding(bytes), bytes);
+            if ("PARSED".equals(repaired.parseStatus)) return repaired;
+        } catch (IllegalArgumentException malformed) {
+            repairFailure = malformed;
+        }
+        if (normal != null) return normal;
+        if (repaired != null) return repaired;
+        if (normalFailure != null) {
+            throw withFileContext(normalFailure, dailyType, fileType, version, bytes.length);
+        }
+        if (repairFailure != null) {
+            throw withFileContext(repairFailure, dailyType, fileType, version, bytes.length);
+        }
+        throw new IllegalArgumentException("INVALID_HISTORY_FILE");
+    }
+
+    private FileResult decodeFileBody(byte[] bytes, byte[] raw) {
+        int descriptor = bytes[6] & 0xff;
+        int fileType = descriptor & 3;
+        int dailyType = (descriptor & 0x7f) >>> 2;
+        int version = bytes[5] & 0xff;
         int quarterHours = bytes[4];
         int offsetSeconds = quarterHours * 15 * 60;
         try {
             if (offsetSeconds < -12 * 3600 || offsetSeconds > 14 * 3600) {
                 throw new SemanticException("INVALID_HISTORY_TIMEZONE");
             }
-            if (bytes[7] != 0) throw new SemanticException("UNSUPPORTED_HISTORY_ENCODING");
             int absMinutes = Math.abs(quarterHours) * 15;
             String timezone = String.format(java.util.Locale.ROOT, "%c%02d:%02d",
                     quarterHours < 0 ? '-' : '+', absMinutes / 60, absMinutes % 60);
@@ -139,13 +179,14 @@ public final class BandHistoryParser {
                 measurements = List.of(sportMeasurement(bytes, timezone));
             } else if (dailyType == 0 && fileType == 0 && version >= 1 && version <= 4) {
                 measurements = decodeRecords(bytes, u32(bytes, 0), timezone, version);
-            } else if (dailyType == 0 && fileType == 1 && version == 5) {
-                measurements = decodeReport(bytes, u32(bytes, 0), offsetSeconds, timezone);
+            } else if (dailyType == 0 && fileType == 1 && (version == 4 || version == 5)) {
+                measurements = decodeReport(bytes, version, u32(bytes, 0), offsetSeconds, timezone);
             } else if (dailyType == 6 && fileType == 0 && version == 2) {
                 measurements = decodeManual(bytes, timezone);
-            } else if (dailyType == 8 && fileType == 1 && version == 4) {
+            } else if (dailyType == 8 && (fileType == 0 || fileType == 1) && version == 4) {
                 measurements = decodeSleepV4(bytes, timezone);
-            } else if (dailyType == 8 && fileType == 1 && (version == 5 || version == 6)) {
+            } else if (dailyType == 8 && (fileType == 0 || fileType == 1)
+                    && (version == 5 || version == 6)) {
                 measurements = decodeSleep(bytes, version, timezone);
             } else if (dailyType == 9 && fileType == 0 && version == 2) {
                 measurements = decodePulse(bytes, timezone);
@@ -153,10 +194,25 @@ public final class BandHistoryParser {
                 throw new SemanticException("UNSUPPORTED_HISTORY_DT" + dailyType
                         + "_FT" + fileType + "_V" + version);
             }
-            return new FileResult(bytes, measurements, "PARSED");
+            return new FileResult(raw, measurements, "PARSED");
         } catch (SemanticException unsupported) {
-            return new FileResult(bytes, List.of(), unsupported.getMessage());
+            return new FileResult(raw, List.of(), unsupported.getMessage());
         }
+    }
+
+    private static byte[] insertPadding(byte[] bytes) {
+        byte[] padded = new byte[bytes.length + 1];
+        System.arraycopy(bytes, 0, padded, 0, 7);
+        System.arraycopy(bytes, 7, padded, 8, bytes.length - 7);
+        return padded;
+    }
+
+    private static IllegalArgumentException withFileContext(IllegalArgumentException failure,
+            int dailyType, int fileType, int version, int length) {
+        String code = failure.getMessage();
+        if (code == null || code.isBlank()) code = "INVALID_HISTORY_FILE";
+        return new IllegalArgumentException(code + " DT" + dailyType + "_FT" + fileType
+                + "_V" + version + " len=" + length, failure);
     }
 
     private List<Measurement> decodeRecords(byte[] bytes, long seconds, String timezone, int version) {
@@ -204,19 +260,26 @@ public final class BandHistoryParser {
         return records;
     }
 
-    private List<Measurement> decodeReport(byte[] bytes, long seconds, int offsetSeconds,
-            String timezone) {
+    private List<Measurement> decodeReport(byte[] bytes, int version, long seconds,
+            int offsetSeconds, String timezone) {
+        int validityBytes = version == 4 ? 3 : 4;
+        int reportBytes = version == 4 ? REPORT_V4_REQUIRED_BYTES : REPORT_BYTES;
         Cursor cursor = new Cursor(bytes, 8);
-        long validity = cursor.flags(4);
-        cursor.require(REPORT_BYTES);
-        if (cursor.remaining() != REPORT_BYTES) throw new SemanticException("UNSUPPORTED_ACTIVITY_REPORT_LAYOUT");
-        if (!bit(validity, 31)) return List.of();
+        long validity = cursor.flags(validityBytes);
+        cursor.require(reportBytes);
+        // Summary v4 only needs the slots through the standing bitmap. Later firmware
+        // may append fields we do not use, so extra trailing bytes are allowed.
+        if (version != 4 && cursor.remaining() != reportBytes) {
+            throw new SemanticException("UNSUPPORTED_ACTIVITY_REPORT_LAYOUT");
+        }
+        int headerBits = validityBytes * 8;
+        if (!bit(validity, headerBits - 1)) return List.of();
         long day = Math.floorDiv(seconds + offsetSeconds, 86_400L) * DAY_MS - offsetSeconds * 1000L;
         long steps = cursor.unsigned32();
         int calories = cursor.uint(2);
         cursor.skip(1); // Reserved slot before the resting rate.
-        // Validity bit 28 is slot 3: the day's resting heart rate. Max, min and average heart
-        // rate, stress and their timestamps follow it and are not needed here.
+        // Slot 3 is the day's resting heart rate. Max, min and average heart rate,
+        // stress and their timestamps follow it and are not needed here.
         int resting = cursor.uint(1);
         cursor.skip(14);
         int moveAbout = Integer.bitCount(cursor.uint(3));
@@ -225,7 +288,7 @@ public final class BandHistoryParser {
                 timezone, "continuous", false, calories, null, moveAbout));
         // Noon keeps the value inside its own day and out of the night heart-rate window.
         long at = day + DAY_MS / 2;
-        if (bit(validity, 28) && resting >= 40 && resting <= 220) {
+        if (bit(validity, headerBits - 4) && resting >= 40 && resting <= 220) {
             records.add(measurement("heart_rate", at, at + 1, resting, timezone, "resting", false));
         }
         return records;

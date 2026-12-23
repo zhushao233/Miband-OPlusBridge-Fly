@@ -22,7 +22,7 @@ public final class RawFitnessFileStore {
     private static final int MAX_FILE_BYTES = 1024 * 1024;
     private static final Object FILE_LOCK = new Object();
     private static volatile boolean stepMetricsCurrent;
-    private static volatile boolean sleepSummaryCurrent;
+    private static volatile boolean rejectedFilesCurrent;
     private static volatile boolean sleepBreathMetricsCurrent;
     private static volatile boolean sportSummaryCurrent;
     private static volatile boolean restingHeartCurrent;
@@ -424,22 +424,22 @@ public final class RawFitnessFileStore {
         return promoted;
     }
 
-    /** One pass over files rejected before sleep summary version 4 could be parsed. */
-    public int promoteRejectedSleep() {
-        if (sleepSummaryCurrent) return 0;
+    /** One pass over older rejected sleep, daily summary and pulse files that now have a parser. */
+    public int promoteRejectedFiles() {
+        if (rejectedFilesCurrent) return 0;
         synchronized (FILE_LOCK) {
-            if (sleepSummaryCurrent) return 0;
+            if (rejectedFilesCurrent) return 0;
             SharedPreferences prefs = context.getSharedPreferences("oplusband-history", Context.MODE_PRIVATE);
-            if (prefs.getBoolean("sleep-summary-v4", false)) {
-                sleepSummaryCurrent = true;
+            if (prefs.getBoolean("rejected-variants-v2", false)) {
+                rejectedFilesCurrent = true;
                 return 0;
             }
             try {
-                int promoted = rewriteRejectedSleep();
-                if (!prefs.edit().putBoolean("sleep-summary-v4", true).commit()) {
-                    throw new IllegalStateException("SLEEP_SUMMARY_MEMORY_FAILED");
+                int promoted = rewriteRejectedFiles();
+                if (!prefs.edit().putBoolean("rejected-variants-v2", true).commit()) {
+                    throw new IllegalStateException("REJECTED_FILES_MEMORY_FAILED");
                 }
-                sleepSummaryCurrent = true;
+                rejectedFilesCurrent = true;
                 return promoted;
             } catch (Exception ignored) {
                 return 0;
@@ -447,7 +447,7 @@ public final class RawFitnessFileStore {
         }
     }
 
-    private int rewriteRejectedSleep() throws Exception {
+    private int rewriteRejectedFiles() throws Exception {
         var state = LocalPrefs.open(context, "band-state");
         String deviceId = state.getString("deviceId", "");
         String identity = requireMatchingIdentity(context, deviceId);
@@ -471,15 +471,18 @@ public final class RawFitnessFileStore {
                     int descriptor = bytes.length > 6 ? bytes[6] & 0xff : 0;
                     int dailyType = (descriptor & 0x7f) >>> 2;
                     int fileType = descriptor & 3;
-                    boolean sleepFile = dailyType == 8 && fileType == 1;
+                    boolean sleepFile = dailyType == 8 && (fileType == 0 || fileType == 1);
+                    boolean dailyReport = dailyType == 0 && fileType == 1 && bytes[5] == 4;
                     boolean pulseFile = dailyType == 9 && fileType == 0;
-                    if (!sleepFile && !pulseFile) continue;
+                    if (!sleepFile && !dailyReport && !pulseFile) continue;
                     BandHistoryParser.FileResult result = parser.parseFile(bytes);
                     if (!"PARSED".equals(result.parseStatus)) continue;
                     boolean wanted = false;
                     for (BandHistoryParser.Measurement measurement : result.measurements) {
                         if (sleepFile && ("sleep_interval".equals(measurement.kind)
                                 || "sleep_stage".equals(measurement.kind))) wanted = true;
+                        if (dailyReport && ("steps_day".equals(measurement.kind)
+                                || "heart_rate".equals(measurement.kind))) wanted = true;
                         if (pulseFile && "heart_rate".equals(measurement.kind)) wanted = true;
                         if (wanted) break;
                     }

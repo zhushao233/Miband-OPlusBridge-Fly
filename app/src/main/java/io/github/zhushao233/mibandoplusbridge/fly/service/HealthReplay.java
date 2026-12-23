@@ -98,13 +98,13 @@ final class HealthReplay implements AutoCloseable {
             status.accept("ACCOUNT_CONFIRMATION_REQUIRED");
             return;
         }
-        int reparsed = raw.promoteRejectedSleep();
+        int reparsed = raw.promoteRejectedFiles();
         int sportReparsed = raw.promoteRejectedSport();
         if (sportReparsed > 0) {
             io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(context, "history sport reparsed " + sportReparsed);
         }
         if (reparsed > 0) {
-            io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(context, "history sleep reparsed " + reparsed);
+            io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(context, "history rejected files reparsed " + reparsed);
         }
         int breathReparsed = raw.refreshSleepBreathMetrics();
         if (breathReparsed > 0) {
