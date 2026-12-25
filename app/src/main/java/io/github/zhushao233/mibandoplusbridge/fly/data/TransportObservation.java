@@ -38,6 +38,7 @@ public final class TransportObservation {
     static JSONObject knownProfile(String model) {
         if (model == null || !(model.startsWith("miwear.watch.")
                 || model.startsWith("lchz.watch.")
+                || model.startsWith("midr.watch.k62")
                 || model.startsWith("mijia.watch.o62lte"))) {
             return null;
         }
@@ -53,7 +54,8 @@ public final class TransportObservation {
                 profile.put("transport", "GATT");
                 return profile;
             }
-            boolean legacy = model.startsWith("lchz.") || model.contains(".m67");
+            boolean legacy = model.startsWith("lchz.") || model.startsWith("midr.")
+                    || model.contains(".m67");
             profile.put("transport", "SPP")
                     .put("versionName", legacy ? "1.0.50" : "3.0.0")
                     .put("queueClass", legacy

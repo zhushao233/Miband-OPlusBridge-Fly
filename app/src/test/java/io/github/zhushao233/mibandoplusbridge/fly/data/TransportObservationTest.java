@@ -61,6 +61,10 @@ public final class TransportObservationTest {
         assertEquals("SPP", watchS4Lte.getString("transport"));
         assertEquals("2", TransportObservation.framingVersion(watchS4Lte));
         assertTrue(TransportObservation.supportsLive(watchS4Lte, "mijia.watch.o62lte"));
+        JSONObject watchS1 = TransportObservation.knownProfile("midr.watch.k62");
+        assertEquals("SPP", watchS1.getString("transport"));
+        assertEquals("1", TransportObservation.framingVersion(watchS1));
+        assertTrue(TransportObservation.supportsLive(watchS1, "midr.watch.k62"));
         assertEquals(null, TransportObservation.knownProfile("other.model"));
     }
 

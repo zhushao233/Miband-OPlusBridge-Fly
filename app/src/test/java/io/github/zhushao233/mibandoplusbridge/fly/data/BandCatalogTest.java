@@ -39,6 +39,9 @@ public final class BandCatalogTest {
         assertEquals("小米手环11", BandCatalog.displayName("miwear.watch.q66cn", "Xiaomi Smart Band 11 F488"));
         assertEquals("Redmi手环4", BandCatalog.displayName("miwear.watch.q69cn", ""));
         assertEquals("WRISTBAND", BandCatalog.spaceType("miwear.watch.q69cn"));
+        assertEquals("小米手表 S1", BandCatalog.displayName("midr.watch.k62", ""));
+        assertEquals("WATCH", BandCatalog.spaceType("midr.watch.k62"));
+        assertEquals("Watch", BandCatalog.healthCategory("midr.watch.k62"));
     }
 
     @Test public void bluetoothNamesIdentifySupportedBandsWithoutModel() {

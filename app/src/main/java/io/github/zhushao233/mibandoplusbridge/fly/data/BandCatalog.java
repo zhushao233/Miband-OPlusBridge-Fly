@@ -75,6 +75,7 @@ public final class BandCatalog {
             {"miwear.watch.o63", "小米手表 S4", "watch"},
             {"miwear.watch.p62lte", "小米手表 S5 eSIM", "watch"},
             {"miwear.watch.p62", "小米手表 S5", "watch"},
+            {"midr.watch.k62", "小米手表 S1", "watch"},
             {"mijia.watch.l61", "小米手表 S1 Pro", "watch"},
             {"lchz.watch.n65", "REDMI Watch 4", "watch"},
             {"miwear.watch.o65m", "REDMI Watch 5 eSIM", "watch"},
