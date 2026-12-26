@@ -46,6 +46,7 @@ import io.github.zhushao233.mibandoplusbridge.fly.data.BetaPolicy;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BindingStore;
 import io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs;
 import io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog;
+import io.github.zhushao233.mibandoplusbridge.fly.data.UpdatePreferences;
 import io.github.zhushao233.mibandoplusbridge.fly.integration.CredentialProvider;
 import io.github.zhushao233.mibandoplusbridge.fly.notify.LiveNotificationSettings;
 import io.github.zhushao233.mibandoplusbridge.fly.notify.LiveNoticeTemplate;
@@ -1139,6 +1140,16 @@ public final class SecondaryActivity extends AppCompatActivity {
         updateRow.getTipView().setTextSize(15);
         UiFont.apply(updateRow.getTipView(), UiFont.MEDIUM);
         updateRow.setOnClickListener(view -> checkUpdate(updateRow));
+        BridgeScreen.ToggleRow autoUpdate = screen.switchRow(
+                versionCard, Copy.ABOUT_AUTO_UPDATE, Copy.ABOUT_AUTO_UPDATE_SUMMARY);
+        autoUpdate.setChecked(UpdatePreferences.autoCheckEnabled(this));
+        autoUpdate.setOnStateChangeListener(checked -> {
+            if (!UpdatePreferences.setAutoCheckEnabled(this, checked)) {
+                Toast.makeText(this, Copy.ABOUT_UPDATE_SAVE_INTERRUPTED, Toast.LENGTH_SHORT).show();
+                return false;
+            }
+            return true;
+        });
 
         screen.heading(Copy.ABOUT_COMMUNITY);
         LinearLayout community = screen.card();

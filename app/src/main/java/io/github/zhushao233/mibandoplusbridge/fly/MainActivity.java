@@ -54,6 +54,7 @@ import io.github.zhushao233.mibandoplusbridge.fly.data.HealthRecordStore;
 import io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs;
 import io.github.zhushao233.mibandoplusbridge.fly.data.OnboardingState;
 import io.github.zhushao233.mibandoplusbridge.fly.data.TransportObservation;
+import io.github.zhushao233.mibandoplusbridge.fly.data.UpdatePreferences;
 import io.github.zhushao233.mibandoplusbridge.fly.integration.CredentialProvider;
 import io.github.zhushao233.mibandoplusbridge.fly.integration.DeviceCardProvider;
 import io.github.zhushao233.mibandoplusbridge.fly.integration.HealthQueueProvider;
@@ -233,6 +234,8 @@ public final class MainActivity extends AppCompatActivity {
     private boolean pendingGpsRelayEnable;
     private boolean pendingHealthConnectEnable;
     private boolean betaExpiryShown;
+    private boolean autoUpdateCheckPending;
+    private boolean autoUpdatePromptShowing;
     private String appliedFont;
 
     static boolean openProfileAfterRestore(Change change, boolean restored) {
@@ -359,6 +362,13 @@ public final class MainActivity extends AppCompatActivity {
         syncReceiverRegistered = true;
         refreshDevice();
         requestRoot();
+        if (state == null) checkForUpdatesAutomatically();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        checkForUpdatesAutomatically();
     }
 
     // ---- tabs and pages ----
@@ -2256,6 +2266,16 @@ public final class MainActivity extends AppCompatActivity {
         updateRow.getTipView().setTextSize(15);
         UiFont.apply(updateRow.getTipView(), UiFont.MEDIUM);
         updateRow.setOnClickListener(view -> checkUpdate(updateRow));
+        BridgeScreen.ToggleRow autoUpdate = aboutPage.switchRow(
+                versionCard, Copy.ABOUT_AUTO_UPDATE, Copy.ABOUT_AUTO_UPDATE_SUMMARY);
+        autoUpdate.setChecked(UpdatePreferences.autoCheckEnabled(this));
+        autoUpdate.setOnStateChangeListener(checked -> {
+            if (!UpdatePreferences.setAutoCheckEnabled(this, checked)) {
+                Toast.makeText(this, Copy.ABOUT_UPDATE_SAVE_INTERRUPTED, Toast.LENGTH_SHORT).show();
+                return false;
+            }
+            return true;
+        });
 
         aboutPage.heading(Copy.ABOUT_COMMUNITY);
         LinearLayout community = aboutPage.card();
@@ -2287,6 +2307,54 @@ public final class MainActivity extends AppCompatActivity {
         qr.setClipToOutline(true);
         addWithMargins(card, qr, 16, 16, 16, 8);
         donationPage.caption(card, getString(R.string.donation_notice));
+    }
+
+    private void checkForUpdatesAutomatically() {
+        if (betaExpiryShown || autoUpdateCheckPending || autoUpdatePromptShowing
+                || worker.isShutdown() || !UpdatePreferences.autoCheckEnabled(this)) return;
+        autoUpdateCheckPending = true;
+        worker.execute(() -> {
+            UpdateChecker.Result latest = null;
+            try {
+                latest = UpdateChecker.check(
+                        BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME);
+            } catch (Exception ignored) { }
+            UpdateChecker.Result found = latest;
+            main.post(() -> {
+                autoUpdateCheckPending = false;
+                if (isFinishing() || isDestroyed() || found == null || !found.newer()
+                        || autoUpdatePromptShowing || !UpdatePreferences.autoCheckEnabled(this)) {
+                    return;
+                }
+                showUpdateAvailableDialog(found);
+            });
+        });
+    }
+
+    private void showUpdateAvailableDialog(UpdateChecker.Result latest) {
+        String message = "新版本 " + latest.versionName() + "（" + latest.versionCode() + "）\n"
+                + "当前版本 " + BuildConfig.VERSION_NAME + "（" + BuildConfig.VERSION_CODE + "）";
+        if (!latest.notes().isBlank()) message += "\n\n" + latest.notes();
+        autoUpdatePromptShowing = true;
+        CouiConfirmDialog.show(
+                this,
+                Copy.ABOUT_UPDATE_FOUND,
+                message,
+                Copy.ABOUT_UPDATE_LATER,
+                Copy.ABOUT_UPDATE_VIEW,
+                color(R.color.accent),
+                UiStyle.contourGlow(this),
+                () -> autoUpdatePromptShowing = false,
+                () -> {
+                    autoUpdatePromptShowing = false;
+                    openUpdatePage(latest.htmlUrl());
+                });
+    }
+
+    private void openUpdatePage(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (RuntimeException ignored) { }
     }
 
     private void checkUpdate(MiuixBasicView row) {

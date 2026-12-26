@@ -100,6 +100,13 @@ public final class Copy {
     public static final String ABOUT_VERSION_TITLE = "当前应用版本";
     public static final String ABOUT_CHECK_UPDATE = "检查更新";
     public static final String ABOUT_CHECKING = "检查中…";
+    public static final String ABOUT_AUTO_UPDATE = "自动检查更新";
+    public static final String ABOUT_AUTO_UPDATE_SUMMARY = "打开应用时检查新版本并弹窗提示";
+    public static final String ABOUT_UPDATE_SAVE_INTERRUPTED =
+            "自动更新设置保存中断，再拨一次即可。";
+    public static final String ABOUT_UPDATE_FOUND = "发现新版本";
+    public static final String ABOUT_UPDATE_LATER = "稍后";
+    public static final String ABOUT_UPDATE_VIEW = "查看更新";
     public static final String ABOUT_COMMUNITY = "社区";
     public static final String ABOUT_SUPPORT = "支持";
     public static final String ABOUT_DONATION = "打赏";
