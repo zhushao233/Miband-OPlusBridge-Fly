@@ -37,9 +37,9 @@ LSP仓库: https://github.com/Xposed-Modules-Repo/io.github.zhushao233.mibandopl
 - **工具**：天气同步、入睡后暂停音乐、闹钟、协议测试、设备日志导出。
 - **Health Connect 中枢**：在工具页底部的「拓展」中开启后，把本机健康记录单向镜像到
   系统 Health Connect，覆盖步数、心率、静息心率、血氧与睡眠阶段。
-- **语音助手（实验性）**：接管手环原生语音页，把手环上传的 Opus 音频转写后交给所配置的模型，
+- **语音助手**：接管手环原生语音页，把手环上传的 Opus 音频转写后交给所配置的模型，
   支持 OpenAI、DeepSeek、Kimi、通义千问、OpenRouter 和自定义 OpenAI 兼容接口。
-  还可识别闹钟、音乐、查找手机等手环指令。
+  对话与转写已稳定支持；闹钟、音乐、查找手机等手环指令仍为实验功能。
 - **界面**：ColorOS 17「凝光视效」底栏与模糊顶栏、大标题随滚动折叠、越界回弹；
   可在 Miuix / Material 主题间切换，跟随系统深色模式；界面字体可在系统默认与
   Jost Light 之间切换。

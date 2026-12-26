@@ -16,7 +16,7 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 import org.json.JSONObject;
 
-/** Configuration for the experimental bridge voice assistant. API keys never enter the JSON logs. */
+/** Configuration for the bridge voice assistant. API keys never enter the JSON logs. */
 public final class VoiceAssistantSettings {
     public static final String DEFAULT_BASE_URL = "https://api.openai.com/v1";
     public static final String DEFAULT_TRANSCRIPTION_MODEL = "whisper-1";

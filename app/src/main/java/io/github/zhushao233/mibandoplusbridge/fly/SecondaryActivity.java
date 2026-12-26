@@ -746,16 +746,17 @@ public final class SecondaryActivity extends AppCompatActivity {
 
     private void buildVoiceAssistantPage() {
         LinearLayout warning = screen.noticeCard(Tone.NEUTRAL);
-        screen.title(warning, "实验功能");
+        screen.title(warning, "功能说明");
         screen.bodyText(warning,
                 "手环打开语音页后，桥接会接收麦克风 Opus 音频，转写并请求所选服务的大模型。"
                         + "回答会通过桥接直接回到小爱语音页，全程使用现有 SPP 会话。");
         screen.caption(warning,
-                "可直接说：设置明早七点的闹钟、计时十分钟、查看闹钟、取消最近一个闹钟、找手机。");
+                "语音对话与转写已稳定支持；手环指令仍为实验功能，"
+                        + "可直接说：设置明早七点的闹钟、计时十分钟、查看闹钟、取消最近一个闹钟、找手机。");
 
         LinearLayout controls = screen.card();
         voiceAssistantEnabled = screen.switchRow(controls, "启用手环语音接管",
-                "关闭后暂停音频上传，并保持实验 SPP 帧原样。");
+                "关闭后暂停音频上传，并保持现有 SPP 帧原样。");
         voiceAssistantEnabled.setOnStateChangeListener(checked -> true);
 
         screen.overline(controls, "对话服务商");

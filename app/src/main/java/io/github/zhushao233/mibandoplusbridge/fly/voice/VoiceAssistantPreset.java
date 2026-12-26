@@ -3,7 +3,7 @@ package io.github.zhushao233.mibandoplusbridge.fly.voice;
 
 import java.net.URI;
 
-/** Known API layouts used by the experimental voice assistant. */
+/** Known API layouts used by the voice assistant. */
 public enum VoiceAssistantPreset {
     OPENAI("openai", "OpenAI", "https://api.openai.com/v1",
             "gpt-4.1-mini", "whisper-1", "audio/transcriptions"),
