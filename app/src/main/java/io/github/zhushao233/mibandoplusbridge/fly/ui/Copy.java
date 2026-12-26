@@ -105,6 +105,8 @@ public final class Copy {
     public static final String ABOUT_DONATION = "打赏";
     public static final String ABOUT_DONATION_SUMMARY = "请我喝杯咖啡";
     public static final String ABOUT_DONATION_PAGE = "赞赏码";
+    public static final String ABOUT_DONATION_AFDIAN = "通过爱发电赞赏";
+    public static final String ABOUT_DONATION_AFDIAN_URL = "https://afdian.com/a/NeveJersey";
     public static final String TELEGRAM_CHANNEL = "加入 Telegram 频道";
     public static final String TELEGRAM_CHANNEL_SUMMARY = "获取版本动态与使用交流";
     public static final String TELEGRAM_CHANNEL_URL = "https://t.me/OplusBridgeOfNeve";

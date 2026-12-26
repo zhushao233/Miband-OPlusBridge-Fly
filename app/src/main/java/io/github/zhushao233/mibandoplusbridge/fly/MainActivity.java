@@ -2271,6 +2271,11 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void buildDonationPage() {
+        LinearLayout entryCard = donationPage.card();
+        MiuixBasicView afdian = donationPage.navRow(
+                entryCard, Copy.ABOUT_DONATION_AFDIAN, this::openAfdianDonation);
+        afdian.setIcon(rowIcon(R.drawable.ic_afdian));
+
         LinearLayout card = donationPage.card();
         ImageView qr = new ImageView(this);
         qr.setImageResource(R.drawable.donation_qr);
@@ -2318,6 +2323,15 @@ public final class MainActivity extends AppCompatActivity {
                 }
             });
         });
+    }
+
+    private void openAfdianDonation() {
+        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(Copy.ABOUT_DONATION_AFDIAN_URL));
+        try {
+            startActivity(intent);
+        } catch (ActivityNotFoundException missing) {
+            Toast.makeText(this, Copy.GUIDE_FALLBACK, Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void openTelegramChannel() {
