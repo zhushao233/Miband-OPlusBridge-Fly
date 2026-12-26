@@ -10,11 +10,13 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import com.google.protobuf.ByteString;
+import io.github.zhushao233.mibandoplusbridge.fly.BuildConfig;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BandDisplaySettings;
 import io.github.zhushao233.mibandoplusbridge.fly.data.MiProductImage;
 import io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BindingStore;
 import io.github.zhushao233.mibandoplusbridge.fly.data.TransportObservation;
+import io.github.zhushao233.mibandoplusbridge.fly.service.BandLiveService;
 import io.github.zhushao233.mibandoplusbridge.fly.service.OwnershipController;
 import java.io.EOFException;
 import java.io.InputStream;
@@ -128,6 +130,17 @@ public final class SppDiagnosticClient implements AutoCloseable {
     /** Enforces a state-machine precondition only when strict diagnostics are enabled. */
     static void enforceProtocol(boolean strictProtocol, String strictCode) throws Failure {
         if (strictProtocol) throw new Failure(strictCode);
+    }
+
+    static int authCapability(int captured, boolean debugBuild, boolean deviceCenterEnabled) {
+        return TransportObservation.withDeviceCenter(
+                TransportObservation.withZenRuleSync(captured), debugBuild, deviceCenterEnabled);
+    }
+
+    static XiaomiProto.AuthDeviceInfo authDeviceInfo(int sdkInt, String model, String region, int capability) {
+        return XiaomiProto.AuthDeviceInfo.newBuilder().setUnknown1(0)
+                .setPhoneApiLevel((float) sdkInt).setPhoneName(model)
+                .setUnknown3(capability).setRegion(region).build();
     }
 
     /**
@@ -607,10 +620,12 @@ public final class SppDiagnosticClient implements AutoCloseable {
             session = XiaomiSessionCrypto.derive(binding.key(), phoneNonce, watchNonce.getNonce().toByteArray());
             Arrays.fill(binding.key(), (byte) 0);
             if (!session.verifyWatchProof(watchNonce.getHmac().toByteArray())) throw new Failure("CREDENTIAL_REFRESH_REQUIRED");
-            var phoneInfo = XiaomiProto.AuthDeviceInfo.newBuilder().setUnknown1(0)
-                    .setPhoneApiLevel((float) Build.VERSION.SDK_INT).setPhoneName(Build.MODEL)
-                    .setUnknown3(io.github.zhushao233.mibandoplusbridge.fly.data.TransportObservation
-                            .withZenRuleSync(binding.capability())).setRegion(binding.region()).build();
+            boolean deviceCenterCapability = BandLiveService.deviceCenterEnabled(context);
+            int capability = authCapability(binding.capability(), BuildConfig.DEBUG, deviceCenterCapability);
+            SessionLog.line(context, "DC_CAPABILITY milink=" + deviceCenterCapability
+                    + " value=0x" + Integer.toHexString(capability));
+            var phoneInfo = authDeviceInfo(Build.VERSION.SDK_INT, Build.MODEL,
+                    binding.region(), capability);
             var confirmation = XiaomiProto.AuthStep3.newBuilder()
                     .setEncryptedNonces(ByteString.copyFrom(session.phoneProof()))
                     .setEncryptedDeviceInfo(ByteString.copyFrom(session.encryptPhoneInfo(phoneInfo.toByteArray())));

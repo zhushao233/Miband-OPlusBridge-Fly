@@ -27,6 +27,17 @@ public final class TransportObservationTest {
         assertEquals(TransportObservation.APP_CAPABILITY | TransportObservation.ZEN_RULE_SYNC, sent);
     }
 
+    @Test public void deviceCenterAddsMilinkOnlyInEnabledDebugBuild() {
+        int captured = TransportObservation.APP_CAPABILITY;
+        assertEquals(captured, TransportObservation.withDeviceCenter(captured, true, false));
+        assertEquals(captured, TransportObservation.withDeviceCenter(captured, false, true));
+        int experimental = TransportObservation.withDeviceCenter(
+                TransportObservation.withZenRuleSync(captured), true, true);
+        assertEquals(0x19016F6, experimental);
+        assertEquals(TransportObservation.MILINK, experimental & TransportObservation.MILINK);
+        assertEquals(TransportObservation.ZEN_RULE_SYNC, experimental & TransportObservation.ZEN_RULE_SYNC);
+    }
+
     @Test public void capturedSppWearAuthAllowsLiveSession() throws Exception {
         assertTrue(TransportObservation.supportsLive(
                 verified("miwear.watch.q66cn", "3.2.15"), "miwear.watch.q66cn"));

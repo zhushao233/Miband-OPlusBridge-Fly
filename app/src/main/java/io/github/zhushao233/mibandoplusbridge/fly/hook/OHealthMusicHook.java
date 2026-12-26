@@ -88,6 +88,9 @@ public final class OHealthMusicHook {
             @Override public void onReceive(Context receiverContext, Intent intent) {
                 if (intent == null || !NativeMusic.ACTION.equals(intent.getAction())) return;
                 if (intent.getBooleanExtra("refresh", false)) refresh(loader);
+                else if (intent.hasExtra("seekSeconds")) {
+                    seek(loader, intent.getIntExtra("seekSeconds", 0));
+                }
                 else key(loader, intent.getIntExtra("key", -1), intent.getIntExtra("volume", 0));
             }
         }, new IntentFilter(NativeMusic.ACTION), FindPhone.PERMISSION, null, Context.RECEIVER_EXPORTED);
@@ -230,6 +233,22 @@ public final class OHealthMusicHook {
             } else {
                 XposedHelpers.callMethod(service, "d");
             }
+        } catch (Throwable failure) {
+            HookRuntime.log("MUSIC native unavailable");
+        }
+    }
+
+    private static void seek(ClassLoader loader, int deltaSeconds) {
+        try {
+            MediaController controller = mediaController(service(loader));
+            if (controller == null) {
+                HookRuntime.log("MUSIC native unavailable");
+                return;
+            }
+            PlaybackState state = controller.getPlaybackState();
+            long base = state == null ? 0L : Math.max(0L, state.getPosition());
+            long target = Math.max(0L, base + deltaSeconds * 1000L);
+            controller.getTransportControls().seekTo(target);
         } catch (Throwable failure) {
             HookRuntime.log("MUSIC native unavailable");
         }

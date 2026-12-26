@@ -40,17 +40,47 @@ public final class NativeMusic {
         if (!PhoneMusic.handle(1, 0, false)) dispatch(context, 1, 0, false);
     }
 
-    private static void dispatch(Context context, int key, int volume, boolean refresh) {
+    /** Routes a MiLink audio action through OHealth's music controller. */
+    public static boolean handleDeviceCenter(Context context,
+                                             io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterAudioPlan.Action action,
+                                             int value) {
+        if (context == null || action == null) return false;
+        return switch (action) {
+            case PLAY -> dispatch(context, 0, 0, false);
+            case PAUSE -> dispatch(context, 1, 0, false);
+            case PREVIOUS -> dispatch(context, 3, 0, false);
+            case NEXT -> dispatch(context, 4, 0, false);
+            case VOLUME -> false;
+            case SEEK -> dispatchSeek(context, value);
+            default -> false;
+        };
+    }
+
+    private static boolean dispatchSeek(Context context, int deltaSeconds) {
+        Intent event = new Intent(ACTION).setPackage(HEALTH)
+                .putExtra("refresh", false)
+                .putExtra("key", 2)
+                .putExtra("seekSeconds", deltaSeconds);
+        return send(context, event, "MUSIC_KEY key=2 dc");
+    }
+
+    private static boolean dispatch(Context context, int key, int volume, boolean refresh) {
         Context app = context.getApplicationContext();
         Intent event = new Intent(ACTION).setPackage(HEALTH)
                 .putExtra("refresh", refresh)
                 .putExtra("key", key)
                 .putExtra("volume", volume);
+        return send(app, event, refresh ? null : "MUSIC_KEY " + key);
+    }
+
+    private static boolean send(Context context, Intent event, String logLine) {
+        Context app = context.getApplicationContext();
+        if (app == null) return false;
         try {
             boolean bound = app.bindService(new Intent().setComponent(HEALTH_SERVICE), new ServiceConnection() {
                 @Override public void onServiceConnected(ComponentName name, IBinder binder) {
                     app.sendBroadcast(event);
-                    if (!refresh) Log.i("OplusBandBridge", "MUSIC_KEY " + key);
+                    if (logLine != null) Log.i("OplusBandBridge", logLine);
                     try { app.unbindService(this); } catch (RuntimeException ignored) { }
                 }
 
@@ -60,9 +90,11 @@ public final class NativeMusic {
                 Log.i("OplusBandBridge", "MUSIC native unavailable");
                 io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(context, "MUSIC_NATIVE unavailable");
             }
+            return bound;
         } catch (RuntimeException unavailable) {
             Log.i("OplusBandBridge", "MUSIC native unavailable");
             io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(context, "MUSIC_NATIVE unavailable");
+            return false;
         }
     }
 }

@@ -11,11 +11,13 @@ import android.os.Binder;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
+import android.os.SystemClock;
 import android.os.UserManager;
 import java.io.File;
 import java.io.FileNotFoundException;
 import io.github.zhushao233.mibandoplusbridge.fly.HostIdentity;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BandCatalog;
+import io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterJson;
 import io.github.zhushao233.mibandoplusbridge.fly.service.BandLiveService;
 import io.github.zhushao233.mibandoplusbridge.fly.service.HostKeepAlive;
 import org.json.JSONArray;
@@ -56,6 +58,13 @@ public final class DeviceCardProvider extends ContentProvider {
         int uid = Binder.getCallingUid();
         if (uid == Process.myUid()) return;
         if (!uidHas(uid, HEALTH)) throw new SecurityException("DEVICE_SYNC_CALLER_NOT_AUTHORIZED");
+    }
+
+    private void requireSpaceCaller() {
+        int uid = Binder.getCallingUid();
+        if (uid <= 0 || uid != packageUid(HOST)) {
+            throw new SecurityException("DEVICE_SPACE_CALLER_NOT_AUTHORIZED");
+        }
     }
 
     private boolean uidHas(int uid, String packageName) {
@@ -240,6 +249,28 @@ public final class DeviceCardProvider extends ContentProvider {
     }
 
     @Override public Bundle call(String method, String arg, Bundle extras) {
+        if ("spaceDevices".equals(method)) {
+            requireSpaceCaller();
+            String payload = arg;
+            if (payload == null && extras != null) payload = extras.getString("devices");
+            if (payload == null || payload.length() > 64 * 1024) {
+                throw new IllegalArgumentException("DEVICE_SPACE_PAYLOAD_INVALID");
+            }
+            String sanitized = DeviceCenterJson.sanitize(payload);
+            if (sanitized.isEmpty()) throw new IllegalArgumentException("DEVICE_SPACE_PAYLOAD_INVALID");
+            io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs prefs =
+                    io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs.open(getContext(), "device-center");
+            long revision = Math.max(SystemClock.elapsedRealtime(),
+                    prefs.getLong("revision", 0) + 1);
+            if (!prefs.edit().putString("devices", sanitized)
+                    .putLong("revision", revision).commit()) {
+                throw new IllegalStateException("DEVICE_SPACE_STORAGE_FAILED");
+            }
+            BandLiveService.onSpaceDevices(getContext());
+            Bundle accepted = new Bundle();
+            accepted.putBoolean("accepted", true);
+            return accepted;
+        }
         if ("requestSync".equals(method)) {
             requireSyncCaller();
             long identity = Binder.clearCallingIdentity();

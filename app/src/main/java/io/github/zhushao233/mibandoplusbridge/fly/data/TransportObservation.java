@@ -9,6 +9,8 @@ public final class TransportObservation {
     public static final int APP_CAPABILITY = 25_171_686;
     /** Mi Fitness CAPABILITY_SUPPORT_ZEN_RULE_SYNC. The band hides 「同步手机勿扰」(sync phone DND) without this bit. */
     public static final int ZEN_RULE_SYNC = 1 << 20;
+    /** Mi Fitness CAPABILITY_SUPPORT_MILINK. The band hides the device-center app without this bit. */
+    public static final int MILINK = 1 << 4;
     private static final String NAME = "transport-observation";
     private static final String KEY = "snapshot";
     private static final String SERVICE = "00001101-0000-1000-8000-00805f9b34fb";
@@ -17,6 +19,12 @@ public final class TransportObservation {
 
     public static int withZenRuleSync(int captured) {
         return captured | ZEN_RULE_SYNC;
+    }
+
+    /** Only the Debug device-center experiment may advertise MiLink. */
+    public static int withDeviceCenter(int captured, boolean debugBuild, boolean enabled) {
+        if (!debugBuild || !enabled) return captured;
+        return captured | MILINK;
     }
 
     /**

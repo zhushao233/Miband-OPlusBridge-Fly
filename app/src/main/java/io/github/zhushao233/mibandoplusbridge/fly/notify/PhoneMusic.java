@@ -108,6 +108,24 @@ public final class PhoneMusic {
         return true;
     }
 
+    /** Handles MiLink audio controls, whose command codes differ from the notification keys. */
+    public static boolean handleDeviceCenter(io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterAudioPlan.Action action,
+                                             int value) {
+        if (listener == null || main == null) return false;
+        main.post(() -> {
+            switch (action) {
+                case PLAY -> applyKey(0, 0);
+                case PAUSE -> applyKey(1, 0);
+                case PREVIOUS -> applyKey(3, 0);
+                case NEXT -> applyKey(4, 0);
+                case VOLUME -> applyDeviceCenterVolume(value);
+                case SEEK -> applyDeviceCenterSeek(value);
+                default -> { }
+            }
+        });
+        return true;
+    }
+
     private static void controllers(List<MediaController> active) {
         int count = active == null ? 0 : active.size();
         MediaController next = null;
@@ -219,6 +237,37 @@ public final class PhoneMusic {
             SessionLog.line(service, "MUSIC_KEY key=" + key + " pkg=" + pkg);
         } catch (RuntimeException failure) {
             Log.i(TAG, "MUSIC_KEY_FAILED key=" + key + " " + failure.getClass().getSimpleName());
+        }
+    }
+
+    private static void applyDeviceCenterVolume(int percent) {
+        BandNotificationListener service = listener;
+        if (service == null) return;
+        try {
+            AudioManager audio = service.getSystemService(AudioManager.class);
+            if (audio == null) return;
+            int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            int clamped = Math.max(0, Math.min(100, percent));
+            int index = Math.round(clamped * max / 100f);
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0);
+            SessionLog.line(service, "MUSIC_KEY key=5 pkg=dc");
+        } catch (RuntimeException failure) {
+            SessionLog.line(service, "MUSIC_KEY_FAILED key=5 " + failure.getClass().getSimpleName());
+        }
+    }
+
+    private static void applyDeviceCenterSeek(int deltaSeconds) {
+        BandNotificationListener service = listener;
+        MediaController current = controller;
+        if (service == null || current == null) return;
+        try {
+            PlaybackState state = current.getPlaybackState();
+            long position = state == null ? 0L : state.getPosition();
+            long target = Math.max(0L, position + deltaSeconds * 1000L);
+            current.getTransportControls().seekTo(target);
+            SessionLog.line(service, "MUSIC_KEY key=2 pkg=dc");
+        } catch (RuntimeException failure) {
+            SessionLog.line(service, "MUSIC_KEY_FAILED key=2 " + failure.getClass().getSimpleName());
         }
     }
 

@@ -19,11 +19,17 @@ import io.github.zhushao233.mibandoplusbridge.fly.data.BetaPolicy;
 import io.github.zhushao233.mibandoplusbridge.fly.notify.LiveNotificationSettings;
 import io.github.zhushao233.mibandoplusbridge.fly.notify.LiveNoticeTemplate;
 import io.github.zhushao233.mibandoplusbridge.fly.notify.SleepProtectionSchedule;
+import io.github.zhushao233.mibandoplusbridge.fly.protocol.BandDeviceCenterCommand;
 import io.github.zhushao233.mibandoplusbridge.fly.protocol.BandDndCommand;
 import io.github.zhushao233.mibandoplusbridge.fly.protocol.SppDiagnosticClient;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -194,6 +200,14 @@ public final class BandLiveService extends Service {
     private final Object coalescerLock = new Object();
     private java.util.concurrent.ScheduledFuture<?> coalescerFlush;
     private final java.util.ArrayDeque<String> iconPackages = new java.util.ArrayDeque<>();
+    private final io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterState deviceCenterState =
+            new io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterState();
+    private final io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterOutbox deviceCenterOutbox =
+            new io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterOutbox();
+    private volatile boolean deviceCenterFlushScheduled;
+    private volatile int deviceCenterMusicState;
+    private volatile io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterDevice.Media deviceCenterMusicMedia;
+    private long deviceCenterMediaRevision;
     private final AtomicBoolean iconUploadBusy = new AtomicBoolean();
     private volatile String iconPackage;
     private static final int NOTICE = 7;
@@ -357,6 +371,40 @@ public final class BandLiveService extends Service {
                 if (relay != null) relay.setEnabled(enabled);
                 live.setLocationForeground(enabled);
             });
+        } catch (java.util.concurrent.RejectedExecutionException stopping) { }
+    }
+
+    /** Experimental MiLink device-center bridge. Keep this off unless it is being tested. */
+    public static boolean deviceCenterEnabled(Context context) {
+        if (!io.github.zhushao233.mibandoplusbridge.fly.BuildConfig.DEBUG) return false;
+        return io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs
+                .open(context, FEATURES).getBoolean("deviceCenter", false);
+    }
+
+    public static void setDeviceCenterEnabled(Context context, boolean enabled) {
+        boolean value = enabled && io.github.zhushao233.mibandoplusbridge.fly.BuildConfig.DEBUG;
+        io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs
+                .open(context, FEATURES).edit().putBoolean("deviceCenter", value).commit();
+        BandLiveService live = instance;
+        if (live == null) return;
+        try {
+            live.coordinator.execute(() -> {
+                if (!value) {
+                    live.deviceCenterOutbox.clear();
+                    return;
+                }
+                if (live.commands == null || !live.deviceCenterAllowed()) return;
+                live.deviceCenterOutbox.offerSnapshot();
+                live.scheduleDeviceCenterFlush(live.sessionEpoch);
+            });
+        } catch (java.util.concurrent.RejectedExecutionException stopping) { }
+    }
+
+    public static void onSpaceDevices(Context context) {
+        BandLiveService live = instance;
+        if (live == null || live.stopRequested) return;
+        try {
+            live.coordinator.execute(live::applyStoredSpaceDevices);
         } catch (java.util.concurrent.RejectedExecutionException stopping) { }
     }
 
@@ -879,6 +927,314 @@ public final class BandLiveService extends Service {
         }
         if (command.getType() == 18 && command.getSubtype() == 1) lastMusic = command;
         return queue.send(command);
+    }
+
+    /** Mirrors the phone's active media session into the shared-device snapshot. */
+    public static void updateDeviceCenterMusic(int state, String track, String artist,
+                                               int position, int duration, int volume) {
+        BandLiveService live = instance;
+        if (live != null) live.applyDeviceCenterMusic(state, track, artist, position, duration, volume);
+    }
+
+    private void applyDeviceCenterMusic(int state, String track, String artist,
+                                        int position, int duration, int volume) {
+        int normalized = Math.max(0, Math.min(2, state));
+        deviceCenterMusicState = normalized;
+        deviceCenterMusicMedia = normalized == 0 ? null
+                : new io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterDevice.Media(
+                        track == null ? "" : track,
+                        Math.max(0, position), Math.max(0, duration),
+                        Math.max(0, Math.min(100, volume)),
+                        artist == null ? "" : artist, "");
+        long epoch = sessionEpoch;
+        if (commands == null || epoch <= 0) {
+            io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this, "DC_MEDIA_SKIP reason=session");
+            return;
+        }
+        if (!deviceCenterState.active(epoch)) {
+            io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this, "DC_MEDIA_SKIP reason=inactive");
+            return;
+        }
+        var snapshot = deviceCenterState.snapshot();
+        io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterDevice phone = null;
+        for (var device : snapshot) {
+            if (device != null && device.kind()
+                    == io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterDevice.Kind.PHONE) {
+                phone = device;
+                break;
+            }
+        }
+        if (phone == null) {
+            io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
+                    "DC_MEDIA_SKIP reason=no-phone count=" + snapshot.size());
+            return;
+        }
+        var updated = phone.withPlayback(deviceCenterMusicState, deviceCenterMusicMedia,
+                phone.outputId());
+        if (updated.equals(phone)) return;
+        var prefs = io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs.open(this, "device-center");
+        long revision = 0L;
+        boolean applied = false;
+        for (int attempt = 0; attempt < 4; attempt++) {
+            long shared = Math.max(prefs.getLong("revision", 0), deviceCenterMediaRevision);
+            revision = Math.max(android.os.SystemClock.elapsedRealtime(), shared + 1L);
+            if (deviceCenterState.applyUpdate(epoch, revision, updated)) {
+                applied = true;
+                break;
+            }
+            var current = deviceCenterState.find(updated.id());
+            if (current.isPresent() && current.get().equals(updated)) return;
+            if (!deviceCenterState.active(epoch)) break;
+        }
+        if (!applied) {
+            io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
+                    "DC_MEDIA_SKIP reason=rejected rev=" + revision);
+            return;
+        }
+        deviceCenterMediaRevision = revision;
+        // Keep the stored device-space revision ahead of media updates so the next
+        // hook snapshot is not mistaken for a stale one after a reboot or long uptime gap.
+        prefs.edit().putLong("revision", revision).commit();
+        io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
+                "DC_MEDIA state=" + deviceCenterMusicState + " pos=" + Math.max(0, position)
+                        + " dur=" + Math.max(0, duration) + " vol=" + Math.max(0, Math.min(100, volume)));
+        if (!deviceCenterAllowed()) return;
+        deviceCenterOutbox.offerUpdate(updated.id());
+        scheduleDeviceCenterFlush(epoch);
+    }
+
+    private List<io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterDevice> withCachedPhoneMusic(
+            List<io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterDevice> devices) {
+        if (devices == null || devices.isEmpty()) return devices;
+        java.util.ArrayList<io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterDevice> patched =
+                new java.util.ArrayList<>(devices.size());
+        boolean applied = false;
+        for (var device : devices) {
+            if (!applied && device != null && device.kind()
+                    == io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterDevice.Kind.PHONE) {
+                patched.add(device.withPlayback(deviceCenterMusicState,
+                        deviceCenterMusicMedia, device.outputId()));
+                applied = true;
+            } else {
+                patched.add(device);
+            }
+        }
+        return patched;
+    }
+
+    private void reapplyCachedPhoneMusic() {
+        var media = deviceCenterMusicMedia;
+        if (deviceCenterMusicState == 0 && media == null) return;
+        applyDeviceCenterMusic(deviceCenterMusicState,
+                media == null ? "" : media.text1(), media == null ? "" : media.text5(),
+                media == null ? 0 : media.value2(), media == null ? 0 : media.value3(),
+                media == null ? 0 : media.value4());
+    }
+
+    private boolean deviceCenterAllowed() {
+        try {
+            return io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterPolicy.canSend(
+                    io.github.zhushao233.mibandoplusbridge.fly.BuildConfig.DEBUG,
+                    deviceCenterEnabled(this),
+                    notificationSessionReady(this),
+                    new BandStateRepository(this).isRegistered());
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    private void applySessionInitialSnapshot(long epoch) {
+        if (!deviceCenterState.openSession(epoch)) return;
+        deviceCenterOutbox.clear();
+        var prefs = io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs.open(this, "device-center");
+        long revision = prefs.getLong("revision", 0);
+        deviceCenterState.applySnapshot(epoch, revision,
+                loadStoredSpaceDevices(prefs.getString("devices", "")));
+    }
+
+    private void applyStoredSpaceDevices() {
+        long epoch = sessionEpoch;
+        if (commands == null || epoch <= 0 || !deviceCenterState.active(epoch)) return;
+        var prefs = io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs.open(this, "device-center");
+        long revision = prefs.getLong("revision", 0);
+        boolean changed = deviceCenterState.applySnapshot(epoch, revision,
+                loadStoredSpaceDevices(prefs.getString("devices", "")));
+        if (!changed || !deviceCenterAllowed()) return;
+        deviceCenterOutbox.offerSnapshot();
+        scheduleDeviceCenterFlush(epoch);
+    }
+
+    private List<io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterDevice> loadStoredSpaceDevices(
+            String payload) {
+        var decoded = io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterJson.decode(payload);
+        String identity = "phone";
+        try {
+            String androidId = android.provider.Settings.Secure.getString(
+                    getContentResolver(), android.provider.Settings.Secure.ANDROID_ID);
+            if (androidId != null && !androidId.isBlank()) identity = "android:" + androidId;
+        } catch (RuntimeException ignored) {
+        }
+        return io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterJson.withLocalPhone(
+                decoded, "android:" + shortHash(identity, 128), "我的手机");
+    }
+
+    private static String shortHash(String value, int bits) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest((value == null ? "" : value).getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest, 0, Math.min(digest.length, Math.max(4, bits / 8)));
+        } catch (NoSuchAlgorithmException unavailable) {
+            return "0000000000000000";
+        }
+    }
+
+    private void handleDeviceCenterInbound(
+            SppDiagnosticClient source, nodomain.freeyourgadget.gadgetbridge.proto.xiaomi.XiaomiProto.Command command,
+            long epoch) {
+        int subtype = command.getSubtype();
+        int bytes = command.getSerializedSize();
+        if (subtype == BandDeviceCenterCommand.SUBTYPE_AUDIO_CONTROL) {
+            var parsed = BandDeviceCenterCommand.parseAudioControl(command);
+            if (parsed.isEmpty()) {
+                io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
+                        "DC_CONTROL subtype=5 invalid bytes=" + bytes);
+                return;
+            }
+            var value = parsed.get();
+            io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
+                    "DC_CONTROL subtype=5 action=" + value.command() + " int=" + value.intValue()
+                            + " bytes=" + bytes + " id=" + shortHash(value.deviceId(), 32)
+                            + " target=" + shortHash(value.stringValue(), 32));
+            try {
+                coordinator.execute(() -> {
+                    if (epoch != sessionEpoch) return;
+                    io.github.zhushao233.mibandoplusbridge.fly.notify.DeviceCenterAudioBridge.handle(
+                            BandLiveService.this, deviceCenterState.snapshot(), value);
+                });
+            } catch (java.util.concurrent.RejectedExecutionException stopping) { }
+            return;
+        }
+        if (subtype == BandDeviceCenterCommand.SUBTYPE_TV_CONTROL) {
+            var value = BandDeviceCenterCommand.parseTvControl(command);
+            if (value.isPresent()) {
+                io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
+                        "DC_CONTROL subtype=6 action=" + value.get().command()
+                                + " bytes=" + bytes + " id=" + shortHash(value.get().deviceId(), 32));
+            }
+            return;
+        }
+        if (subtype == BandDeviceCenterCommand.SUBTYPE_HEADSET_CONTROL) {
+            var value = BandDeviceCenterCommand.parseHeadsetControl(command);
+            if (value.isPresent()) {
+                io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
+                        "DC_CONTROL subtype=7 mode=" + value.get().voiceMode()
+                                + " extra=" + value.get().extra() + " bytes=" + bytes
+                                + " id=" + shortHash(value.get().deviceId(), 32));
+            }
+            return;
+        }
+        io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
+                "DC_RX type=23 subtype=" + subtype + " bytes=" + bytes);
+        if (subtype != BandDeviceCenterCommand.SUBTYPE_REQUEST) return;
+        var request = BandDeviceCenterCommand.parseRequest(command);
+        if (request.isEmpty()) {
+            io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this, "DC_REQ invalid");
+            return;
+        }
+        boolean send = deviceCenterAllowed();
+        io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
+                "DC_REQ localOnly=" + request.get().localOnly() + " send=" + send);
+        if (!send) return;
+        try {
+            coordinator.execute(() -> {
+                if (epoch != sessionEpoch || source != client || !deviceCenterAllowed()) return;
+                var queue = commands;
+                if (queue == null) return;
+                deviceCenterOutbox.clear();
+                sendDeviceCenterSnapshot(source, epoch, queue);
+            });
+        } catch (java.util.concurrent.RejectedExecutionException stopping) { }
+    }
+
+    private void sendDeviceCenterSnapshot(SppDiagnosticClient source, long epoch,
+                                          io.github.zhushao233.mibandoplusbridge.fly.protocol.LiveCommandQueue queue) {
+        if (source != client || epoch != sessionEpoch || !deviceCenterAllowed()) return;
+        var devices = deviceCenterState.snapshot();
+        if (devices.isEmpty()) {
+            devices = loadStoredSpaceDevices(io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs
+                    .open(this, "device-center").getString("devices", ""));
+        }
+        devices = withCachedPhoneMusic(devices);
+        StringBuilder kinds = new StringBuilder();
+        String phoneId = "";
+        for (var device : devices) {
+            if (kinds.length() > 0) kinds.append(',');
+            kinds.append(device.kind().wireType());
+            if (device.kind() == io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterDevice.Kind.PHONE) {
+                phoneId = device.id();
+            }
+        }
+        io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
+                "DC_SNAPSHOT count=" + devices.size() + " kinds=" + kinds
+                        + " phone=" + shortHash(phoneId, 32));
+        sendDeviceCenterCommand(source, epoch, queue, BandDeviceCenterCommand.snapshot(devices));
+    }
+
+    private void sendDeviceCenterCommand(
+            SppDiagnosticClient source, long epoch,
+            io.github.zhushao233.mibandoplusbridge.fly.protocol.LiveCommandQueue queue,
+            nodomain.freeyourgadget.gadgetbridge.proto.xiaomi.XiaomiProto.Command command) {
+        if (source != client || epoch != sessionEpoch || !deviceCenterAllowed()) return;
+        int limit = notificationPayloadLimit();
+        try {
+            var fitted = BandDeviceCenterCommand.fitToPayload(command, limit);
+            io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(BandLiveService.this,
+                    "DC_TX subtype=" + fitted.getSubtype() + " bytes=" + fitted.getSerializedSize()
+                            + " limit=" + limit);
+            queue.send(fitted).whenComplete((ignored, error) -> {
+                if (error == null) return;
+                String reason = error.getMessage();
+                if (reason == null || reason.isBlank()) reason = error.getClass().getSimpleName();
+                io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(BandLiveService.this,
+                        "DC_TX_FAIL subtype=" + fitted.getSubtype() + " reason=" + reason);
+            });
+        } catch (IllegalArgumentException rejected) {
+            io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(BandLiveService.this,
+                    "DC_DROP subtype=" + command.getSubtype() + " reason=" + rejected.getMessage());
+        }
+    }
+
+    private void scheduleDeviceCenterFlush(long epoch) {
+        if (deviceCenterFlushScheduled) return;
+        deviceCenterFlushScheduled = true;
+        try {
+            coordinator.execute(() -> flushDeviceCenter(epoch));
+        } catch (java.util.concurrent.RejectedExecutionException stopping) {
+            deviceCenterFlushScheduled = false;
+        }
+    }
+
+    private void flushDeviceCenter(long epoch) {
+        deviceCenterFlushScheduled = false;
+        if (epoch != sessionEpoch || !deviceCenterAllowed()) {
+            deviceCenterOutbox.clear();
+            return;
+        }
+        var batch = deviceCenterOutbox.drain();
+        if (batch.empty()) return;
+        var queue = commands;
+        var source = client;
+        if (queue == null || source == null) return;
+        if (batch.snapshot()) {
+            sendDeviceCenterSnapshot(source, epoch, queue);
+            return;
+        }
+        for (String id : batch.updateIds()) {
+            var device = deviceCenterState.find(id);
+            if (device.isEmpty()) continue;
+            sendDeviceCenterCommand(source, epoch, queue,
+                    BandDeviceCenterCommand.update(device.get()));
+        }
     }
 
     private String executeVoiceWatchCommand(
@@ -1779,6 +2135,8 @@ public final class BandLiveService extends Service {
                             return;
                         }
                         commands = queue;
+                        applySessionInitialSnapshot(epoch);
+                        reapplyCachedPhoneMusic();
                         sendClockSync();
                         workoutLocationRelay = new WorkoutLocationRelay(
                                 this, queue, coordinator, this::setLocationForeground);
@@ -1918,6 +2276,9 @@ public final class BandLiveService extends Service {
                                     "rx type=" + command.getType() + " subtype=" + command.getSubtype()
                                             + " status=" + command.getStatus());
                         }
+                        if (command.getType() == BandDeviceCenterCommand.TYPE) {
+                            handleDeviceCenterInbound(active, command, epoch);
+                        }
                         if (command.getType() == 7) {
                             if (command.getSubtype() == 16 && command.hasNotification()
                                     && command.getNotification().hasNotificationIconQuery()) {
@@ -2032,6 +2393,9 @@ public final class BandLiveService extends Service {
                     if (relay != null) relay.onSessionClosed();
                     client = null;
                     commands = null;
+                    deviceCenterState.closeSession(epoch);
+                    deviceCenterOutbox.clear();
+                    deviceCenterFlushScheduled = false;
                     supervisorBeatMs = android.os.SystemClock.elapsedRealtime();
                     realtimeStatsStopPending = false;
                     try {

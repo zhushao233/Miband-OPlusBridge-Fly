@@ -49,6 +49,8 @@ public final class MyDevicesHook {
     private static volatile Object agentInstance;
     private static Runnable ensureObserverTick;
     private static Handler agentHandler;
+    private static final Object SPACE_PUBLISH_LOCK = new Object();
+    private static String lastSpacePayload = "";
 
     private MyDevicesHook() {}
 
@@ -612,7 +614,11 @@ public final class MyDevicesHook {
     }
 
     private static <T> List<T> dedupeCards(Context context, List<T> items) {
-        if (items == null || items.isEmpty()) return new ArrayList<>();
+        if (items == null || items.isEmpty()) {
+            publishSpaceDevices(context, List.of(),
+                    new DeviceCardDedupe.Band("", "", "", ""));
+            return new ArrayList<>();
+        }
         DeviceCardDedupe.Band band = new DeviceCardDedupe.Band("", "", "", "");
         try {
             android.os.Bundle display = context.getContentResolver().call(
@@ -628,8 +634,65 @@ public final class MyDevicesHook {
             logListFailureOnce("DEVICE_CARD_DEDUPE_PROVIDER_UNAVAILABLE", failure);
         }
         DeviceCardDedupe.Band identity = band;
-        return DeviceCardDedupe.dedupe(items, identity,
+        List<T> result = DeviceCardDedupe.dedupe(items, identity,
                 item -> cardOf(item, identity.deviceId()));
+        publishSpaceDevices(context, result, identity);
+        return result;
+    }
+
+    private static <T> void publishSpaceDevices(
+            Context context, List<T> items, DeviceCardDedupe.Band band) {
+        ArrayList<SpaceDeviceSnapshot.Device> devices = new ArrayList<>();
+        if (items != null) {
+            for (T item : items) {
+                DeviceCardDedupe.Card card = cardOf(item, band == null ? "" : band.deviceId());
+                if (card == null || card.bridge()
+                        || (band != null && DeviceCardDedupe.matches(card, band))) continue;
+                String rawId = !card.deviceId().isBlank() ? card.deviceId() : card.mac();
+                if (rawId.isBlank()) continue;
+                devices.add(new SpaceDeviceSnapshot.Device(
+                        rawId, card.name(), spaceTypeName(item), card.modelId()));
+            }
+        }
+        String payload = SpaceDeviceSnapshot.toJson(devices);
+        synchronized (SPACE_PUBLISH_LOCK) {
+            if (payload.equals(lastSpacePayload)) return;
+            lastSpacePayload = payload;
+        }
+        try {
+            context.getContentResolver().call(
+                    DeviceCardProvider.URI, "spaceDevices", payload, null);
+        } catch (Throwable failure) {
+            synchronized (SPACE_PUBLISH_LOCK) {
+                lastSpacePayload = "";
+            }
+            logListFailureOnce("DEVICE_CENTER_PUBLISH_FAILED", failure);
+        }
+    }
+
+    private static String spaceTypeName(Object item) {
+        Object type = rawGetter(item, "getDeviceType", "getType");
+        if (type != null) {
+            if (type instanceof Enum<?> value) return value.name();
+            try {
+                Object name = XposedHelpers.callMethod(type, "getTypeName");
+                if (name != null && !"null".equals(String.valueOf(name))) return String.valueOf(name);
+            } catch (Throwable ignored) {
+            }
+            if (type instanceof String text && !text.isBlank()) return text;
+        }
+        return getter(item, "getTypeName", "getDeviceTypeName", "getCategory");
+    }
+
+    private static Object rawGetter(Object target, String... names) {
+        for (String name : names) {
+            try {
+                Object value = XposedHelpers.callMethod(target, name);
+                if (value != null) return value;
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
     }
 
     private static DeviceCardDedupe.Card cardOf(Object item, String bandId) {

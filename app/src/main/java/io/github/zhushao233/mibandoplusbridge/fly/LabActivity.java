@@ -32,6 +32,7 @@ public final class LabActivity extends AppCompatActivity {
     private TextView info;
     private TextView session;
     private TextView result;
+    private BridgeScreen.ActionRow deviceCenterRow;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -93,6 +94,14 @@ public final class LabActivity extends AppCompatActivity {
         screen.outlined(alarm, "测试稍后响", () -> send("稍后响",
                 BandAlarmCommand.operation(2, 1, (int) (System.currentTimeMillis() / 1000L), "测试闹钟"), true));
 
+        LinearLayout center = screen.section("融合设备中心");
+        screen.caption(center, "实验功能，默认关闭。开启后把设备空间里的设备列表同步到当前手环。");
+        deviceCenterRow = screen.outlined(center, "开启融合设备中心（实验）", () -> {
+            BandLiveService.setDeviceCenterEnabled(this,
+                    !BandLiveService.deviceCenterEnabled(this));
+            refresh();
+        });
+
         LinearLayout extra = screen.section("其他");
         screen.navRow(extra, "独立鉴权与电量", () -> startActivity(new Intent(this, DiagnosticActivity.class)));
         refresh();
@@ -113,6 +122,11 @@ public final class LabActivity extends AppCompatActivity {
         session.setText(ready
                 ? "会话就绪，可以发通知、来电和音乐。"
                 : (connected ? "已连接，会话准备中，点「立即同步」。" : "等待连接，点「立即同步」后开始测试。"));
+        if (deviceCenterRow != null) {
+            deviceCenterRow.setText(BandLiveService.deviceCenterEnabled(this)
+                    ? "关闭融合设备中心（实验）"
+                    : "开启融合设备中心（实验）");
+        }
     }
 
     private static String deviceText(LocalPrefs state, boolean registered, boolean connected, int battery) {

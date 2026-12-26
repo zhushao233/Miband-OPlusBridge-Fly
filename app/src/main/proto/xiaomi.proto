@@ -34,6 +34,9 @@ message Command {
   // type 22
   optional DataUpload dataUpload = 24;
 
+  // type 23
+  optional Milink milink = 25;
+
   optional uint32 status = 100; // 0 on success on some
 }
 
@@ -1177,4 +1180,106 @@ message Phonebook {
   optional string requestedPhoneNumber = 2;
   optional ContactInfo contactInfo = 3;
   optional ContactList contactList = 4;
+}
+
+//
+// Device center / MiLink (type 23)
+//
+
+message Milink {
+  optional MilinkSharedDeviceList sharedDeviceList = 2;
+  optional MilinkSharedDevice sharedDevice = 3;
+  optional MilinkAudioControl audioControl = 4;
+  optional MilinkTvControl tvControl = 5;
+  optional MilinkHeadsetControl headsetControl = 6;
+  optional MilinkControlResult controlResult = 7;
+  optional MilinkCastDeviceList castDeviceList = 8;
+  optional MilinkCastConnection castConnection = 10;
+  optional MilinkProtocolRequest protocolRequest = 12;
+}
+
+message MilinkSharedDeviceList {
+  repeated MilinkSharedDevice device = 1;
+}
+
+message MilinkSharedDevice {
+  optional int32 type = 1;
+  optional string deviceId = 2;
+  optional string deviceName = 3;
+  oneof state {
+    MilinkAudioDevice audioDevice = 4;
+    MilinkPlayerDevice playerDevice = 5;
+    MilinkHeadset headset = 6;
+  }
+}
+
+message MilinkAudioDevice {
+  optional int32 playState = 1;
+  optional MilinkMedia media = 2;
+  optional string outputId = 3;
+}
+
+message MilinkMedia {
+  optional string text1 = 1;
+  optional int32 value2 = 2;
+  optional int32 value3 = 3;
+  optional int32 value4 = 4;
+  optional string text5 = 5;
+  optional string text6 = 6;
+}
+
+message MilinkPlayerDevice {
+  optional int32 playState = 1;
+  optional MilinkPlayerText media = 2;
+}
+
+message MilinkPlayerText {
+  optional string text = 1;
+}
+
+message MilinkHeadset {
+  optional int32 voiceMode = 1;
+  optional int32 extra = 2;
+}
+
+message MilinkAudioControl {
+  optional string deviceId = 1;
+  optional int32 command = 2;
+  optional int32 intValue = 3;
+  optional string stringValue = 4;
+}
+
+message MilinkTvControl {
+  optional string deviceId = 1;
+  optional int32 command = 2;
+}
+
+message MilinkHeadsetControl {
+  optional string deviceId = 1;
+  optional int32 voiceMode = 2;
+  optional int32 extra = 3;
+}
+
+message MilinkControlResult {
+  optional string deviceId = 1;
+  optional int32 result = 2;
+}
+
+message MilinkCastDevice {
+  optional string key = 1;
+  optional string name = 2;
+  optional int32 state = 3;
+}
+
+message MilinkCastDeviceList {
+  repeated MilinkCastDevice device = 1;
+}
+
+message MilinkCastConnection {
+  optional string deviceKey = 1;
+  optional int32 state = 2;
+}
+
+message MilinkProtocolRequest {
+  optional bool localOnly = 1;
 }

@@ -346,6 +346,9 @@ public final class HostNotifyProvider extends ContentProvider {
             int limit = BandLiveService.notificationPayloadLimit();
             command = io.github.zhushao233.mibandoplusbridge.fly.protocol.BandMusicCommand.fit(command, limit);
             BandLiveService.sendSessionCommand(command);
+            BandLiveService.updateDeviceCenterMusic(state,
+                    extras.getString("track", ""), extras.getString("artist", ""),
+                    extras.getInt("position", 0), extras.getInt("duration", 0), volume);
             Log.i("OplusBandBridge", "MUSIC_OUT state=" + command.getMusic().getMusicInfo().getState()
                     + " volume=" + command.getMusic().getMusicInfo().getVolume());
             io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(getContext(),

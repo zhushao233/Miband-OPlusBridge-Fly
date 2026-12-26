@@ -56,7 +56,7 @@ final class DeviceCardDedupe {
         return result;
     }
 
-    private static boolean matches(Card card, Band band) {
+    static boolean matches(Card card, Band band) {
         String cardId = lower(card.deviceId());
         if (!cardId.isEmpty()) {
             if (cardId.equals(lower(band.deviceId()))) return true;
