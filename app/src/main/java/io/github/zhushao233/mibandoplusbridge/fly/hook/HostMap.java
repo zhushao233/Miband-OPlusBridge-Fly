@@ -38,7 +38,7 @@ public final class HostMap {
 
     static final int SCHEMA = 6;
     static final String SCANNER_VERSION = "dexkit-2.3.1";
-    static final String RULES_VERSION = "anchors-7";
+    static final String RULES_VERSION = "anchors-10";
     static final String SCANNER_DEXKIT = "dexkit";
     static final String SCANNER_LEGACY = "legacy";
     static final String SCANNER_PENDING = "pending";

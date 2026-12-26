@@ -141,11 +141,15 @@ public final class OHealthFindPhoneHook {
                     showFindWatch(param.thisObject);
                 }
             };
-            try {
-                XposedHelpers.findAndHookMethod(MORE_SETTINGS, loader, "L2",
-                        int.class, int.class, String.class, click);
-                settingsClickInstalled = true;
-            } catch (Throwable unavailable) {
+            for (String method : new String[]{"L2", "M2"}) {
+                try {
+                    XposedHelpers.findAndHookMethod(MORE_SETTINGS, loader, method,
+                            int.class, int.class, String.class, click);
+                    settingsClickInstalled = true;
+                    break;
+                } catch (Throwable unavailable) { }
+            }
+            if (!settingsClickInstalled) {
                 try {
                     XposedHelpers.findAndHookMethod(MORE_SETTINGS, loader, "onItemClick",
                             int.class, click);

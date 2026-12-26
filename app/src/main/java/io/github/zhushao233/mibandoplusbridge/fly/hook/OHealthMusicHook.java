@@ -26,10 +26,12 @@ public final class OHealthMusicHook {
     private static final String PRESENTER_6117 = "com.heytap.health.watch.music.control.z";
     private static final String MANAGER = "com.heytap.health.watch.music.control.MusicControlManager";
     private static final String MANAGER_6117 = "com.heytap.health.watch.music.control.r";
+    private static final String MANAGER_6133 = "com.heytap.health.watch.music.control.s";
     private static final String SERVICE = "com.heytap.health.watch.music.control.MusicService";
     private static final String SERVICE_6117 = "com.heytap.health.watch.music.control.w";
     private static Context app;
     private static volatile boolean renamedBuild;
+    private static volatile String managerName;
     private static int lastState = Integer.MIN_VALUE;
     private static int lastVolume = Integer.MIN_VALUE;
     private static int lastDuration = Integer.MIN_VALUE;
@@ -117,13 +119,38 @@ public final class OHealthMusicHook {
         try {
             // The manager's static block is what registers the media-session listener.
             // Nothing else loads it until an OPPO watch message arrives.
-            XposedHelpers.getStaticObjectField(XposedHelpers.findClass(renamed ? MANAGER_6117 : MANAGER, loader), "INSTANCE");
-            HookRuntime.log("MUSIC_HOOK_MANAGER_INSTALLED");
+            Class<?> manager = managerType(loader, renamed);
+            if (manager == null) throw new ClassNotFoundException("MusicControlManager");
+            HookRuntime.log("MUSIC_HOOK_MANAGER_INSTALLED class=" + manager.getSimpleName());
         } catch (Throwable failure) {
             HookRuntime.log("MUSIC_HOOK_MANAGER_UNAVAILABLE "
                     + failure.getClass().getSimpleName());
             trace("MUSIC_HOOK manager-missing " + failure.getClass().getSimpleName());
         }
+    }
+
+    static String[] managerCandidates(boolean renamed) {
+        return renamed ? new String[]{MANAGER_6117, MANAGER_6133} : new String[]{MANAGER};
+    }
+
+    private static Class<?> managerType(ClassLoader loader, boolean renamed) {
+        String selected = managerName;
+        if (selected != null) {
+            try {
+                return XposedHelpers.findClass(selected, loader);
+            } catch (Throwable ignored) {
+                managerName = null;
+            }
+        }
+        for (String candidate : managerCandidates(renamed)) {
+            try {
+                Class<?> type = XposedHelpers.findClass(candidate, loader);
+                XposedHelpers.getStaticObjectField(type, "INSTANCE");
+                managerName = candidate;
+                return type;
+            } catch (Throwable unavailable) { }
+        }
+        return null;
     }
 
     private static void mirrorServiceState(Object musicService, boolean force, boolean volumeOnly) {
@@ -338,7 +365,8 @@ public final class OHealthMusicHook {
 
     private static Object listener(ClassLoader loader) {
         try {
-            Class<?> manager = XposedHelpers.findClass(renamedBuild ? MANAGER_6117 : MANAGER, loader);
+            Class<?> manager = managerType(loader, renamedBuild);
+            if (manager == null) return null;
             return XposedHelpers.getStaticObjectField(manager, renamedBuild ? "i" : "mListener");
         } catch (Throwable failure) {
             return null;

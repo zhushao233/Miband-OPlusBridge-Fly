@@ -3,6 +3,7 @@ package io.github.zhushao233.mibandoplusbridge.fly.hook;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.Test;
@@ -72,12 +73,73 @@ public final class HostAnchorResolverTest {
     }
 
     @Test public void notificationAccess6132Resolves() throws Exception {
-        HostAnchorResolver.Anchor access = HostAnchorResolver.resolve(index(TestDex.dex(
-                "Lcom/heytap/health/watch/notification/x0;")))
+        String className = "com.heytap.health.watch.notification.x0";
+        HostAnchorResolver.Anchor access = HostAnchorResolver.resolve(
+                lookupWithMethods(Map.of(className, listenerMethods())))
                 .get(HostAnchorResolver.NOTIFICATION_ACCESS);
 
         assertEquals(HostAnchorResolver.State.RESOLVED, access.state());
-        assertEquals("com.heytap.health.watch.notification.x0", access.className());
+        assertEquals(className, access.className());
+        assertEquals("signature", access.confidence());
+    }
+
+    @Test public void notificationAccess6133SkipsMovedConstantClass() {
+        String x0 = "com.heytap.health.watch.notification.x0";
+        String y0 = "com.heytap.health.watch.notification.y0";
+        String w0 = "com.heytap.health.watch.notification.w0";
+        Map<String, List<String>> classes = new LinkedHashMap<>();
+        classes.put(x0, List.of());
+        classes.put(y0, listenerMethods());
+        classes.put(w0, List.of());
+        HostAnchorResolver.Anchor access = HostAnchorResolver.resolve(lookupWithMethods(classes))
+                .get(HostAnchorResolver.NOTIFICATION_ACCESS);
+
+        assertEquals(HostAnchorResolver.State.RESOLVED, access.state());
+        assertEquals(y0, access.className());
+        assertEquals("signature", access.confidence());
+    }
+
+    @Test public void music6132ResolvesStructuredManager() {
+        String r = "com.heytap.health.watch.music.control.r";
+        String s = "com.heytap.health.watch.music.control.s";
+        Map<String, String> classes = new LinkedHashMap<>();
+        classes.put(r, "manager");
+        classes.put(s, "empty");
+        HostAnchorResolver.Anchor music = HostAnchorResolver.resolve(lookupWithMusic(classes))
+                .get(HostAnchorResolver.MUSIC);
+
+        assertEquals(HostAnchorResolver.State.RESOLVED, music.state());
+        assertEquals(r, music.className());
+        assertEquals("signature", music.confidence());
+        assertTrue(music.evidence().contains("music-manager-contract"));
+    }
+
+    @Test public void music6133SkipsEmptyMovedClassAndResolvesManager() {
+        String r = "com.heytap.health.watch.music.control.r";
+        String s = "com.heytap.health.watch.music.control.s";
+        Map<String, String> classes = new LinkedHashMap<>();
+        classes.put(r, "empty");
+        classes.put(s, "manager");
+        HostAnchorResolver.Anchor music = HostAnchorResolver.resolve(lookupWithMusic(classes))
+                .get(HostAnchorResolver.MUSIC);
+
+        assertEquals(HostAnchorResolver.State.RESOLVED, music.state());
+        assertEquals(s, music.className());
+        assertEquals("signature", music.confidence());
+        assertTrue(music.evidence().contains("music-manager-contract"));
+    }
+
+    @Test public void duplicateMusicManagersStayAmbiguous() {
+        String r = "com.heytap.health.watch.music.control.r";
+        String s = "com.heytap.health.watch.music.control.s";
+        Map<String, String> classes = new LinkedHashMap<>();
+        classes.put(r, "manager");
+        classes.put(s, "manager");
+        HostAnchorResolver.Anchor music = HostAnchorResolver.resolve(lookupWithMusic(classes))
+                .get(HostAnchorResolver.MUSIC);
+
+        assertEquals(HostAnchorResolver.State.AMBIGUOUS, music.state());
+        assertEquals(2, music.candidates());
     }
 
     @Test public void removedWatchFaceRowStaysMissing() throws Exception {
@@ -97,6 +159,21 @@ public final class HostAnchorResolverTest {
 
         assertEquals(HostAnchorResolver.State.RESOLVED, face.state());
         assertTrue(face.evidence().contains("modern-watch-face-adapter"));
+    }
+
+    @Test public void accountRestore6133ResolvesRenamedDirectAccount() {
+        Map<String, List<String>> classes = new LinkedHashMap<>();
+        classes.put("com.heytap.health.account.impl.manager.o",
+                List.of("getSsoid()Ljava/lang/String;"));
+        classes.put("qg.a", List.of("h()Lcom/heytap/health/account/IAccount;"));
+        HostAnchorResolver.Anchor account = HostAnchorResolver.resolve(
+                lookupWithMethods(classes)).get(HostAnchorResolver.ACCOUNT_RESTORE);
+
+        assertEquals(HostAnchorResolver.State.RESOLVED, account.state());
+        assertEquals("qg.a", account.className());
+        assertEquals("h()", account.member());
+        assertEquals("signature", account.confidence());
+        assertTrue(account.evidence().contains("direct-account-6133"));
     }
 
     @Test public void legacyFindRowsResolveBeforeDynamicScan() throws Exception {
@@ -208,5 +285,103 @@ public final class HostAnchorResolverTest {
         row.methods.add(new HostDexIndex.MethodSig(methodName, descriptor));
         index.classes.put(className, row);
         return index;
+    }
+
+    private static List<String> listenerMethods() {
+        return List.of("b(Landroid/content/Context;)Z", "f(Landroid/content/Context;)V",
+                "g(Landroid/content/Context;)V");
+    }
+
+    private static HostDexLookup lookupWithMethods(Map<String, List<String>> classes) {
+        return new HostDexLookup() {
+            @Override public boolean hasClass(String name) {
+                return classes.containsKey(name);
+            }
+
+            @Override public boolean hasMethod(String owner, String name, String descriptor) {
+                List<String> methods = classes.get(owner);
+                return methods != null && methods.contains(name + descriptor);
+            }
+
+            @Override public boolean hasField(String owner, String name, String type) {
+                return false;
+            }
+
+            @Override public boolean hasLiteral(String literal) {
+                return false;
+            }
+
+            @Override public HostDexIndex.HostClass hostClass(String name) {
+                return null;
+            }
+
+            @Override public List<String> wearableClasses() {
+                return List.of();
+            }
+
+            @Override public int dexCount() {
+                return 0;
+            }
+
+            @Override public int classCount() {
+                return classes.size();
+            }
+
+            @Override public int methodCount() {
+                return 0;
+            }
+
+            @Override public int literalCount() {
+                return 0;
+            }
+        };
+    }
+
+    private static HostDexLookup lookupWithMusic(Map<String, String> classes) {
+        return new HostDexLookup() {
+            @Override public boolean hasClass(String name) {
+                return classes.containsKey(name);
+            }
+
+            @Override public boolean hasMethod(String owner, String name, String descriptor) {
+                return "manager".equals(classes.get(owner))
+                        && "getInterestingStatus".equals(name)
+                        && "(Landroid/util/ArraySet;)V".equals(descriptor);
+            }
+
+            @Override public boolean hasField(String owner, String name, String type) {
+                return "manager".equals(classes.get(owner))
+                        && "INSTANCE".equals(name)
+                        && ("L" + owner.replace('.', '/') + ";").equals(type);
+            }
+
+            @Override public boolean hasLiteral(String literal) {
+                return false;
+            }
+
+            @Override public HostDexIndex.HostClass hostClass(String name) {
+                return null;
+            }
+
+            @Override public List<String> wearableClasses() {
+                return List.of();
+            }
+
+            @Override public int dexCount() {
+                return 0;
+            }
+
+            @Override public int classCount() {
+                return classes.size();
+            }
+
+            @Override public int methodCount() {
+                return 0;
+            }
+
+            @Override public int literalCount() {
+                return 0;
+            }
+        };
     }
 }

@@ -24,6 +24,7 @@ public final class OHealthNotificationAccessHook {
     private static final String COMPANION = UTIL + "$Companion";
     private static final String UTIL_6117 = "com.heytap.health.watch.notification.w0";
     private static final String UTIL_6132 = "com.heytap.health.watch.notification.x0";
+    private static final String UTIL_6133 = "com.heytap.health.watch.notification.y0";
     private static final String REGISTER_CENTER =
             "com.heytap.health.watch.notification.HealthNotificationRegisterCenter";
     private static final String REGISTER_CENTER_6117 = "com.heytap.health.watch.notification.d0";
@@ -84,17 +85,16 @@ public final class OHealthNotificationAccessHook {
             XposedBridge.hookAllMethods(util, "stopNotificationService", keep(true));
             return;
         } catch (ClassNotFoundException renamed) { }
-        try {
-            Class<?> util = Class.forName(UTIL_6117, false, loader);
-            XposedHelpers.findAndHookMethod(util, "b", Context.class, grant);
-            XposedHelpers.findAndHookMethod(util, "f", Context.class, keep(false));
-            XposedHelpers.findAndHookMethod(util, "g", Context.class, keep(true));
-            return;
-        } catch (NoSuchMethodError | NoSuchFieldError renamedAgain) { }
-        Class<?> util = Class.forName(UTIL_6132, false, loader);
-        XposedHelpers.findAndHookMethod(util, "b", Context.class, grant);
-        XposedHelpers.findAndHookMethod(util, "f", Context.class, keep(false));
-        XposedHelpers.findAndHookMethod(util, "g", Context.class, keep(true));
+        for (String name : new String[]{UTIL_6132, UTIL_6133, UTIL_6117}) {
+            try {
+                Class<?> util = Class.forName(name, false, loader);
+                XposedHelpers.findAndHookMethod(util, "b", Context.class, grant);
+                XposedHelpers.findAndHookMethod(util, "f", Context.class, keep(false));
+                XposedHelpers.findAndHookMethod(util, "g", Context.class, keep(true));
+                return;
+            } catch (ClassNotFoundException | NoSuchMethodError | NoSuchFieldError ignored) { }
+        }
+        throw new ClassNotFoundException("NotificationListenerUtil");
     }
 
     private static void hookMenuRow(ClassLoader loader) {

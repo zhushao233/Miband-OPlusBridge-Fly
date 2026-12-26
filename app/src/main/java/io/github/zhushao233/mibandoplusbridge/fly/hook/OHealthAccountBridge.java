@@ -10,7 +10,8 @@ import java.lang.reflect.Method;
  */
 final class OHealthAccountBridge {
     private static final String WALLET = "com.heytap.health.wallet.utils.j";
-    private static final String DIRECT_ACCOUNT = "u0.b";
+    private static final String[][] DIRECT_ACCOUNT_CANDIDATES = {
+            {"u0.b", "p"}, {"qg.a", "h"}};
     private static final String INTERNAL = "com.heytap.health.account.impl.InternalImpl";
     private static final String ACCOUNT = "com.heytap.health.account.impl.manager.o";
     private static final String PREFS = "com.heytap.health.base.sp.k0";
@@ -18,6 +19,7 @@ final class OHealthAccountBridge {
     private static final String AC_UTILS_6132 = "i71.a";
     private static final String TOURIST_STATUS_611 = "sk.q";
     private static final String TOURIST_STATUS_613 = "ki.q";
+    private static final String TOURIST_STATUS_6133 = "di.q";
 
     private final Method accountEntry;
     private final boolean entryReturnsAccount;
@@ -75,11 +77,9 @@ final class OHealthAccountBridge {
                 Class<?> internalClass = Class.forName(INTERNAL, false, loader);
                 account = internalClass.getMethod("getAccount");
             } catch (ReflectiveOperationException | LinkageError oldEntryMissing) {
-                Class<?> directClass = Class.forName(DIRECT_ACCOUNT, false, loader);
-                direct = directClass.getMethod("p");
-                Class<?> returned = direct.getReturnType();
-                if (!returned.isAssignableFrom(accountClass)) {
-                    throw new NoSuchMethodException(DIRECT_ACCOUNT + ".p()");
+                direct = directAccountMethod(loader, accountClass);
+                if (direct == null) {
+                    throw new NoSuchMethodException("direct account entry");
                 }
                 directReturnsAccount = true;
             }
@@ -87,7 +87,7 @@ final class OHealthAccountBridge {
             unavailable = missing.getClass().getSimpleName() + ":" + missing.getMessage();
         }
         acState = resolveAcState(loader);
-        for (String name : new String[]{TOURIST_STATUS_613, TOURIST_STATUS_611}) {
+        for (String name : touristStatusClassNames()) {
             try {
                 Class<?> type = Class.forName(name, false, loader);
                 if (touristStatus == null) touristStatus = touristStatusMethod(type);
@@ -241,6 +241,30 @@ final class OHealthAccountBridge {
             } catch (ReflectiveOperationException | LinkageError ignored) { }
         }
         return null;
+    }
+
+    static String[] touristStatusClassNames() {
+        return new String[]{TOURIST_STATUS_6133, TOURIST_STATUS_613, TOURIST_STATUS_611};
+    }
+
+    static Method directAccountMethod(ClassLoader loader, Class<?> accountClass) {
+        for (String[] candidate : DIRECT_ACCOUNT_CANDIDATES) {
+            try {
+                Class<?> directClass = Class.forName(candidate[0], false, loader);
+                Method method = accountEntryMethod(directClass, candidate[1], accountClass);
+                if (method != null) return method;
+            } catch (ReflectiveOperationException | LinkageError ignored) { }
+        }
+        return null;
+    }
+
+    static Method accountEntryMethod(Class<?> directClass, String name, Class<?> accountClass) {
+        try {
+            Method method = directClass.getMethod(name);
+            return method.getReturnType().isAssignableFrom(accountClass) ? method : null;
+        } catch (ReflectiveOperationException | LinkageError ignored) {
+            return null;
+        }
     }
 
     static Method acStateMethod(Class<?> type, String name) {

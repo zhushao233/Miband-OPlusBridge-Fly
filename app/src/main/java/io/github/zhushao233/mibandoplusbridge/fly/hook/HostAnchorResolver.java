@@ -87,6 +87,7 @@ final class HostAnchorResolver {
 
     private static final String WALLET = "com.heytap.health.wallet.utils.j";
     private static final String DIRECT_ACCOUNT = "u0.b";
+    private static final String DIRECT_ACCOUNT_6133 = "qg.a";
     private static final String INTERNAL = "com.heytap.health.account.impl.InternalImpl";
     private static final String ACCOUNT = "com.heytap.health.account.impl.manager.o";
     private static final String TOURIST = "com.heytap.health.base.tourist.TouristHelper";
@@ -117,6 +118,12 @@ final class HostAnchorResolver {
     private static final String SLEEP_LAW_CARD =
             "com.heytap.health.sleep.service.homecard.SleepLawHomeCard";
     private static final String INSERT ="com.heytap.databaseengine.option.DataInsertOption";
+    private static final String MUSIC_MANAGER =
+            "com.heytap.health.watch.music.control.MusicControlManager";
+    private static final String MUSIC_MANAGER_6117 =
+            "com.heytap.health.watch.music.control.r";
+    private static final String MUSIC_MANAGER_6133 =
+            "com.heytap.health.watch.music.control.s";
 
     private HostAnchorResolver() {}
 
@@ -150,11 +157,7 @@ final class HostAnchorResolver {
                 "com.heytap.health.watch.commonsync.messagehandler.FindPhoneHandler",
                 "com.heytap.health.watch.commonsync.messagehandler.g"));
         anchors.put(FIND_ROW, findRow(index));
-        anchors.put(MUSIC, knownClass(MUSIC, index,
-                "com.heytap.health.watch.music.control.MusicControlManager",
-                "com.heytap.health.watch.music.control.r",
-                "com.heytap.health.watch.music.control.SendInfoPresenter$Companion",
-                "com.heytap.health.watch.music.control.z"));
+        anchors.put(MUSIC, music(index));
         anchors.put(SLEEP_DELETE, sleepDelete(index));
         anchors.put(SLEEP_STAT_REPLACE, knownClass(SLEEP_STAT_REPLACE, index,
                 "com.heytap.databaseengineservice.store.stat.SleepStatProcess"));
@@ -169,12 +172,7 @@ final class HostAnchorResolver {
         anchors.put(HOME_METRIC, knownClass(HOME_METRIC, index,
                 "com.heytap.health.main.card.common.HealthBaseCard", "mz.c",
                 "com.heytap.health.main.viewmodel.StepCardViewModel"));
-        anchors.put(NOTIFICATION_ACCESS, knownClass(NOTIFICATION_ACCESS, index,
-                "com.heytap.health.watch.notification.NotificationListenerUtil",
-                "com.heytap.health.watch.notification.w0",
-                "com.heytap.health.watch.notification.x0",
-                "com.heytap.health.watch.notification.HealthNotificationRegisterCenter",
-                "com.heytap.health.watch.notification.d0"));
+        anchors.put(NOTIFICATION_ACCESS, notificationAccess(index));
         anchors.put(DND, resolved(DND, "fallback", "", "", "module-broadcast"));
         anchors.put(LOGIN_DEBUG, resolved(LOGIN_DEBUG, "fallback", "", "",
                 "framework-activity-process-hooks"));
@@ -196,13 +194,18 @@ final class HostAnchorResolver {
             return resolved(ACCOUNT_RESTORE, "signature", DIRECT_ACCOUNT, "p()",
                     "direct-internal-account");
         }
+        if (index.hasMethod(DIRECT_ACCOUNT_6133, "h", directAccount) && ssoidOk) {
+            return resolved(ACCOUNT_RESTORE, "signature", DIRECT_ACCOUNT_6133, "h()",
+                    "direct-account-6133");
+        }
         if (index.hasMethod(TOURIST, "getIsInTouristMode", "()Z")
                 && index.hasMethod(TOURIST, "setIsInTouristMode", "(Z)V")) {
             return resolved(ACCOUNT_RESTORE, "signature", TOURIST,
                     "getIsInTouristMode()/setIsInTouristMode(Z)", "legacy-tourist");
         }
         return missing(ACCOUNT_RESTORE, "account-restore-classes wallet=" + walletOk
-                + ",internal=" + internalOk + ",ssoid=" + ssoidOk);
+                + ",internal=" + internalOk + ",ssoid=" + ssoidOk
+                + ",direct6133=" + index.hasMethod(DIRECT_ACCOUNT_6133, "h", directAccount));
     }
 
     private static Anchor heytapContext(HostDexLookup index) {
@@ -375,6 +378,53 @@ final class HostAnchorResolver {
             }
         }
         return missing(role, "classes=" + String.join(",", classes));
+    }
+
+    private static Anchor notificationAccess(HostDexLookup index) {
+        String legacy = "com.heytap.health.watch.notification.NotificationListenerUtil";
+        if (index.hasClass(legacy)) {
+            return resolved(NOTIFICATION_ACCESS, "exact", legacy,
+                    "isNotificationListenerEnabled()/runNotificationService()/stopNotificationService()",
+                    "legacy-listener-util");
+        }
+        for (String name : new String[]{
+                "com.heytap.health.watch.notification.x0",
+                "com.heytap.health.watch.notification.y0",
+                "com.heytap.health.watch.notification.w0"}) {
+            if (index.hasMethod(name, "b", "(Landroid/content/Context;)Z")
+                    && index.hasMethod(name, "f", "(Landroid/content/Context;)V")
+                    && index.hasMethod(name, "g", "(Landroid/content/Context;)V")) {
+                return resolved(NOTIFICATION_ACCESS, "signature", name,
+                        "b(Context)/f(Context)/g(Context)", "listener-utility-contract");
+            }
+        }
+        return knownClass(NOTIFICATION_ACCESS, index,
+                "com.heytap.health.watch.notification.HealthNotificationRegisterCenter",
+                "com.heytap.health.watch.notification.d0");
+    }
+
+    private static Anchor music(HostDexLookup index) {
+        if (index.hasClass(MUSIC_MANAGER)) {
+            return resolved(MUSIC, "exact", MUSIC_MANAGER, "", "class-present");
+        }
+        List<String> matches = new java.util.ArrayList<>();
+        for (String name : new String[]{MUSIC_MANAGER_6117, MUSIC_MANAGER_6133}) {
+            String descriptor = "L" + name.replace('.', '/') + ";";
+            if (index.hasField(name, "INSTANCE", descriptor)
+                    && index.hasMethod(name, "getInterestingStatus",
+                    "(Landroid/util/ArraySet;)V")) {
+                matches.add(name);
+            }
+        }
+        if (matches.size() == 1) {
+            return resolved(MUSIC, "signature", matches.get(0), "getInterestingStatus(ArraySet)",
+                    "music-manager-contract");
+        }
+        if (matches.size() > 1) {
+            return new Anchor(MUSIC, State.AMBIGUOUS, "signature", null, null,
+                    "music-managers=" + matches.size(), matches.size(), limited(matches));
+        }
+        return missing(MUSIC, "music-manager-contract");
     }
 
     private static Anchor wearableRow(HostDexLookup index) {

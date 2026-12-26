@@ -52,14 +52,17 @@ public final class OHealthSleepHook {
     private static final String DAY_CARD = "com.heytap.health.sleep.day.card.SleepDayViewPageCard";
     private static final String DAY_CARD_6117 = "j60.a0";
     private static final String DAY_CARD_6132 = "z20.c0";
+    private static final String DAY_CARD_6133 = "s20.z";
     private static final String LOAD = "com.heytap.health.sleep.day.util.SleepDataLoadUtils";
     private static final String LOAD_6117 = "l60.c";
     private static final String LOAD_6132 = "b30.c";
+    private static final String LOAD_6133 = "u20.c";
     private static final String DIRECT_ACCOUNT = "u0.b";
     private static final String HISTORY = "com.heytap.health.sleep.SleepHistoryActivity";
     private static final int NAVIGATION_LEGACY = 0;
     private static final int NAVIGATION_RENAMED = 1;
     private static final int NAVIGATION_MODERN = 2;
+    private static final int NAVIGATION_MODERN_6133 = 3;
     private static final String[] COLUMNS = {"recordId", "revision", "record"};
     private static final Map<Object, Surface> HOMES = new WeakHashMap<>();
     private static final Map<Object, DaySurface> DAYS = new WeakHashMap<>();
@@ -539,8 +542,13 @@ public final class OHealthSleepHook {
                 loadClass = Class.forName(LOAD_6132, false, loader);
                 mode = NAVIGATION_MODERN;
             } catch (ClassNotFoundException modernMissing) {
-                loadClass = Class.forName(LOAD_6117, false, loader);
-                mode = NAVIGATION_RENAMED;
+                try {
+                    loadClass = Class.forName(LOAD_6133, false, loader);
+                    mode = NAVIGATION_MODERN_6133;
+                } catch (ClassNotFoundException modern6133Missing) {
+                    loadClass = Class.forName(LOAD_6117, false, loader);
+                    mode = NAVIGATION_RENAMED;
+                }
             }
         }
         navigationMode = mode;
@@ -608,8 +616,7 @@ public final class OHealthSleepHook {
     }
 
     private static void hookNavigationCard(int mode) throws Exception {
-        String className = mode == NAVIGATION_LEGACY
-                ? DAY_CARD : mode == NAVIGATION_RENAMED ? DAY_CARD_6117 : DAY_CARD_6132;
+        String className = navigationCardClass(mode);
         String methodName = mode == NAVIGATION_LEGACY ? "refreshCardView" : "n";
         Class<?> dayCardClass = Class.forName(className, false, loader);
         if (XposedBridge.hookAllMethods(dayCardClass, methodName, new XC_MethodHook() {
@@ -642,9 +649,16 @@ public final class OHealthSleepHook {
         }
     }
 
-    private static String navigationModeName(int mode) {
+    static String navigationCardClass(int mode) {
+        return mode == NAVIGATION_LEGACY ? DAY_CARD
+                : mode == NAVIGATION_RENAMED ? DAY_CARD_6117
+                : mode == NAVIGATION_MODERN_6133 ? DAY_CARD_6133 : DAY_CARD_6132;
+    }
+
+    static String navigationModeName(int mode) {
         return mode == NAVIGATION_LEGACY ? "legacy"
-                : mode == NAVIGATION_RENAMED ? "renamed" : "modern";
+                : mode == NAVIGATION_RENAMED ? "renamed"
+                : mode == NAVIGATION_MODERN_6133 ? "modern-6133" : "modern";
     }
 
     private static void hookToolbar() throws Exception {

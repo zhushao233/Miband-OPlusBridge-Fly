@@ -510,6 +510,9 @@ public final class OHealthHealthImportHook {
         // 6.13.x renamed the same facade and status classes again.
         hookBooleanSetter("ki.k", "o", keep, "TouristFacade");
         hookBooleanSetter("ki.q", "m", keep, "TouristStatus");
+        // 6.13.3 renamed them once more: di.k.o(Z) reaches di.q.m(Z), which clears user_ssoid.
+        hookBooleanSetter("di.k", "o", keep, "TouristFacade");
+        hookBooleanSetter("di.q", "m", keep, "TouristStatus");
     }
 
     private void hookTouristSetter(String className, XC_MethodHook keep) {

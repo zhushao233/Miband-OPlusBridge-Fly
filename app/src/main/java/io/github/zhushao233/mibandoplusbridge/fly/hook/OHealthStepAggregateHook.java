@@ -500,10 +500,17 @@ final class OHealthStepAggregateHook {
                         null, "common");
             }
             if (profile == null) {
+                profile = tryProfile(loader,
+                        "com.heytap.databaseengineservice.store.m", "a", "b",
+                        new String[]{"s9.q1"},
+                        new String[]{"ra.a"},
+                        null, "common");
+            }
+            if (profile == null) {
                 HookRuntime.log("OHEALTH_STEP_AUDIT_NATIVE_UNAVAILABLE"
-                        + " factory=store.n/SportHealthStatFactory/store.l"
-                        + " dao=z9.h1/SportDataStatDao/lb.o1"
-                        + " delegate=ya.a/BusinessDelegate/kd.a");
+                        + " factory=store.n/SportHealthStatFactory/store.l/store.m"
+                        + " dao=z9.h1/SportDataStatDao/lb.o1/s9.q1"
+                        + " delegate=ya.a/BusinessDelegate/kd.a/ra.a");
                 throw new NoSuchMethodException("STEP_AUDIT_NATIVE");
             }
             factory = profile.factory;
