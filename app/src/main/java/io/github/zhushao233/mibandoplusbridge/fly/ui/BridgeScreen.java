@@ -1061,6 +1061,78 @@ public final class BridgeScreen {
         return content;
     }
 
+    /** Header and hidden body of a {@link #foldCard} card. */
+    public static final class Fold {
+        private final LinearLayout content;
+        private final MiuixBasicView header;
+
+        Fold(LinearLayout content, MiuixBasicView header) {
+            this.content = content;
+            this.header = header;
+        }
+
+        public LinearLayout content() {
+            return content;
+        }
+
+        public void setSummary(CharSequence summary) {
+            header.setSummary(summary);
+        }
+    }
+
+    /**
+     * A card for something most people never need: a title, a one-line summary and a chevron.
+     * The whole header opens and closes the rest of the card, which starts hidden.
+     */
+    public Fold foldCard(String title, String summary) {
+        LinearLayout inner = card();
+        MiuixBasicView header = new MiuixBasicView(activity);
+        header.setTitle(title);
+        header.setSummary(summary);
+        header.setIndicator(io.github.zhushao233.mibandoplusbridge.fly.R.drawable.ic_expand_more);
+        UiFont.applyAll(header);
+        inner.addView(header, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout content = new LinearLayout(activity);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setVisibility(View.GONE);
+        inner.addView(content, new LinearLayout.LayoutParams(-1, -2));
+        ViewCompat.setStateDescription(header, "已收起");
+        header.setOnClickListener(view -> {
+            boolean open = content.getVisibility() != View.VISIBLE;
+            content.setVisibility(open ? View.VISIBLE : View.GONE);
+            header.setIndicator(open ? io.github.zhushao233.mibandoplusbridge.fly.R.drawable.ic_expand_less
+                    : io.github.zhushao233.mibandoplusbridge.fly.R.drawable.ic_expand_more);
+            ViewCompat.setStateDescription(header, open ? "已展开" : "已收起");
+            if (open) notifyContentChanged();
+        });
+        return new Fold(content, header);
+    }
+
+    /** Longer explanation under an expander: a size below a caption. */
+    public TextView detailText(LinearLayout parent, String value) {
+        MiuixTextView text = new MiuixTextView(activity);
+        text.setText(value);
+        text.setTextSize(13);
+        UiFont.apply(text, UiFont.LIGHT);
+        text.setTextColor(toneColor(parent, com.hchen.himiuix.R.color.miuix_summary_color));
+        text.setLineSpacing(0, 1.25f);
+        addText(parent, text);
+        return text;
+    }
+
+    /** Thin rule between the items of one card. */
+    public View divider(LinearLayout parent) {
+        View line = new View(activity);
+        line.setBackgroundColor(color(io.github.zhushao233.mibandoplusbridge.fly.R.color.outline_variant));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, Math.max(1, dp(activity, 1)));
+        params.leftMargin = dp(activity, 16);
+        params.rightMargin = dp(activity, 16);
+        params.topMargin = dp(activity, 4);
+        params.bottomMargin = dp(activity, 8);
+        parent.addView(line, params);
+        return line;
+    }
+
     private MiuixCard cardWith(LinearLayout parent, int fill, boolean compact) {
         MiuixCard card = new MiuixCard(activity);
         CardView nativeCard = card.findViewById(com.hchen.himiuix.R.id.miuix_card);
@@ -1153,6 +1225,54 @@ public final class BridgeScreen {
         ToggleRow row = new ToggleRow(activity, title, caption);
         parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
         return row;
+    }
+
+    /** A name and a one-line description, with a small outlined button on the right. */
+    public ActionRow buttonItem(LinearLayout parent, String title, String brief,
+            String action, Runnable run) {
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(activity, 56));
+        row.setPadding(dp(activity, 16), dp(activity, 8), dp(activity, 16), dp(activity, 8));
+        android.util.TypedValue ripple = new android.util.TypedValue();
+        activity.getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true);
+        row.setBackgroundResource(ripple.resourceId);
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        row.setOnClickListener(view -> run.run());
+
+        LinearLayout texts = new LinearLayout(activity);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView head = new MiuixTextView(activity);
+        head.setText(title);
+        head.setTextSize(16);
+        UiFont.apply(head, UiFont.MEDIUM);
+        head.setTextColor(color(com.hchen.himiuix.R.color.miuix_title_color));
+        texts.addView(head, new LinearLayout.LayoutParams(-1, -2));
+        TextView line = new MiuixTextView(activity);
+        line.setText(brief);
+        line.setTextSize(13);
+        UiFont.apply(line, UiFont.LIGHT);
+        line.setTextColor(color(com.hchen.himiuix.R.color.miuix_summary_color));
+        line.setLineSpacing(0, 1.15f);
+        LinearLayout.LayoutParams lineParams = new LinearLayout.LayoutParams(-1, -2);
+        lineParams.topMargin = dp(activity, 3);
+        texts.addView(line, lineParams);
+        row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        ActionRow button = new ActionRow(activity, ActionStyle.OUTLINED);
+        button.setText(action);
+        button.setMinHeight(dp(activity, 40));
+        button.setPadding(dp(activity, 16), dp(activity, 8), dp(activity, 16), dp(activity, 8));
+        button.setOnClickListener(view -> run.run());
+        LinearLayout.LayoutParams end = new LinearLayout.LayoutParams(-2, -2);
+        end.leftMargin = dp(activity, 12);
+        row.addView(button, end);
+
+        parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        return button;
     }
 
     // ---- actions ----
