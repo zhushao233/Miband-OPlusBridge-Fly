@@ -313,6 +313,15 @@ public final class BridgeScreen {
         }
     }
 
+    public void setMoreMenu(String[] values, String[] labels,
+                            java.util.function.Consumer<String> listener) {
+        if (topBar != null) topBar.setMoreMenu(values, labels, listener);
+    }
+
+    public void setMoreMenuVisible(boolean visible) {
+        if (topBar != null) topBar.setMoreVisible(visible);
+    }
+
     public void setContourGlowEnabled(boolean enabled) {
         if (tabBar != null) tabBar.setContourGlowEnabled(enabled);
         if (topBar != null) topBar.setContourGlowEnabled(enabled);

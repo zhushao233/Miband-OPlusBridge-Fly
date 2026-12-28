@@ -10,8 +10,10 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.widget.FrameLayout
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
@@ -19,9 +21,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
@@ -39,6 +43,11 @@ import com.itos.coui.backdrop.CouiBackdrop
 import com.itos.coui.backdrop.couiBackdropSource
 import com.itos.coui.backdrop.rememberCouiBackdrop
 import com.itos.coui.effect.LocalCouiContourGlowEnabled
+import com.itos.coui.menu.CouiMenuItem
+import com.itos.coui.menu.Menu
+import com.itos.coui.menu.ProvideCouiMenuBackdrop
+import com.itos.coui.menu.couiMenuAnchor
+import com.itos.coui.menu.rememberCouiMenuAnchor
 import com.itos.coui.theme.CouiTheme
 import com.itos.coui.theme.LocalCouiContentColor
 import com.itos.coui.theme.LocalCouiTextStyle
@@ -47,6 +56,7 @@ import com.itos.coui.topappbar.CouiTopAppBarDefaults
 import com.itos.coui.topappbar.LargeTopAppBar
 import com.itos.coui.topappbar.TopAppBar
 import com.itos.coui.topappbar.TopAppBarButton
+import java.util.function.Consumer
 import kotlin.math.roundToInt
 
 /**
@@ -64,6 +74,10 @@ class CouiTopBarView @JvmOverloads constructor(
     private val backdropNode = RenderNode("coui-top-bar-backdrop")
     private var titleText by mutableStateOf("")
     private var backShown by mutableStateOf(false)
+    private var moreShown by mutableStateOf(false)
+    private var moreValues by mutableStateOf<List<String>>(emptyList())
+    private var moreLabels by mutableStateOf<List<String>>(emptyList())
+    private var moreListener: Consumer<String>? = null
     private var contourEnabled by mutableStateOf(true)
     private var onBackClick: Runnable? = null
     private var barGesture = false
@@ -104,57 +118,97 @@ class CouiTopBarView @JvmOverloads constructor(
                     darkTheme = dark,
                     typography = CouiHostFont.typography(),
                 ) {
-                    Box(Modifier.fillMaxSize()) {
-                        Box(Modifier.fillMaxSize().couiBackdropSource(backdrop))
-                        val titleContent: @Composable () -> Unit = {
-                            BasicText(
-                                text = titleText,
-                                style = LocalCouiTextStyle.current.copy(
-                                    color = LocalCouiContentColor.current,
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        val navigationContent: @Composable () -> Unit = {
-                            if (backShown) {
-                                val backIcon = ImageVector.vectorResource(
-                                    R.drawable.coui_back_outlined,
+                    ProvideCouiMenuBackdrop { menuBackdrop ->
+                        Box(menuBackdrop.fillMaxSize()) {
+                            Box(Modifier.fillMaxSize().couiBackdropSource(backdrop))
+                            var menuExpanded by remember { mutableStateOf(false) }
+                            val titleContent: @Composable () -> Unit = {
+                                BasicText(
+                                    text = titleText,
+                                    style = LocalCouiTextStyle.current.copy(
+                                        color = LocalCouiContentColor.current,
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                                TopAppBarButton(
-                                    modifier = Modifier.semantics {
-                                        contentDescription = "返回"
-                                    },
-                                    onClick = { onBackClick?.run() },
-                                ) {
-                                    Image(
-                                        painter = rememberVectorPainter(backIcon),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(22.dp),
-                                        colorFilter = ColorFilter.tint(
-                                            CouiTheme.colorScheme.onSurface,
-                                        ),
+                            }
+                            val navigationContent: @Composable () -> Unit = {
+                                if (backShown) {
+                                    val backIcon = ImageVector.vectorResource(
+                                        R.drawable.coui_back_outlined,
+                                    )
+                                    TopAppBarButton(
+                                        modifier = Modifier.semantics {
+                                            contentDescription = "返回"
+                                        },
+                                        onClick = { onBackClick?.run() },
+                                    ) {
+                                        Image(
+                                            painter = rememberVectorPainter(backIcon),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(22.dp),
+                                            colorFilter = ColorFilter.tint(
+                                                CouiTheme.colorScheme.onSurface,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                            val actionsContent: @Composable RowScope.() -> Unit = {
+                                if (moreShown) {
+                                    val anchor = rememberCouiMenuAnchor()
+                                    val actionColor = CouiTheme.colorScheme.onSurface
+                                    TopAppBarButton(
+                                        modifier = Modifier
+                                            .couiMenuAnchor(anchor)
+                                            .semantics { contentDescription = "更多" },
+                                        onClick = { anchor.open { menuExpanded = true } },
+                                    ) {
+                                        Canvas(Modifier.size(22.dp)) {
+                                            val radius = 1.9.dp.toPx()
+                                            val step = 6.2.dp.toPx()
+                                            val centerX = size.width / 2f
+                                            val centerY = size.height / 2f
+                                            drawCircle(actionColor, radius, Offset(centerX - step, centerY))
+                                            drawCircle(actionColor, radius, Offset(centerX, centerY))
+                                            drawCircle(actionColor, radius, Offset(centerX + step, centerY))
+                                        }
+                                    }
+                                    val items = moreValues.indices.map { index ->
+                                        CouiMenuItem(moreValues[index], moreLabels[index])
+                                    }
+                                    Menu(
+                                        expanded = menuExpanded,
+                                        onDismissRequest = { menuExpanded = false },
+                                        items = items,
+                                        onItemClick = { item ->
+                                            menuExpanded = false
+                                            moreListener?.accept(item.value)
+                                        },
+                                        anchor = anchor,
                                     )
                                 }
                             }
-                        }
-                        if (largeTitleMode) {
-                            LargeTopAppBar(
-                                modifier = Modifier.align(Alignment.TopCenter),
-                                title = titleContent,
-                                navigationIcon = navigationContent,
-                                dark = dark,
-                                backdrop = backdrop,
-                                scrollBehavior = scrollBehavior,
-                            )
-                        } else {
-                            TopAppBar(
-                                modifier = Modifier.align(Alignment.TopCenter),
-                                title = titleContent,
-                                navigationIcon = navigationContent,
-                                dark = dark,
-                                backdrop = backdrop,
-                            )
+                            if (largeTitleMode) {
+                                LargeTopAppBar(
+                                    modifier = Modifier.align(Alignment.TopCenter),
+                                    title = titleContent,
+                                    navigationIcon = navigationContent,
+                                    actions = actionsContent,
+                                    dark = dark,
+                                    backdrop = backdrop,
+                                    scrollBehavior = scrollBehavior,
+                                )
+                            } else {
+                                TopAppBar(
+                                    modifier = Modifier.align(Alignment.TopCenter),
+                                    title = titleContent,
+                                    navigationIcon = navigationContent,
+                                    actions = actionsContent,
+                                    dark = dark,
+                                    backdrop = backdrop,
+                                )
+                            }
                         }
                     }
                 }
@@ -172,6 +226,17 @@ class CouiTopBarView @JvmOverloads constructor(
 
     fun setBackVisible(visible: Boolean) {
         backShown = visible
+    }
+
+    fun setMoreMenu(values: Array<String>, labels: Array<String>, listener: Consumer<String>?) {
+        require(values.size == labels.size) { "COUI menu values and labels must have equal size" }
+        moreValues = values.toList()
+        moreLabels = labels.toList()
+        moreListener = listener
+    }
+
+    fun setMoreVisible(visible: Boolean) {
+        moreShown = visible
     }
 
     /**
@@ -207,7 +272,8 @@ class CouiTopBarView @JvmOverloads constructor(
      */
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> barGesture = isBackButtonTouch(event.x, event.y)
+            MotionEvent.ACTION_DOWN -> barGesture =
+                isBackButtonTouch(event.x, event.y) || isMoreButtonTouch(event.x, event.y)
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 val handled = barGesture && super.dispatchTouchEvent(event)
                 barGesture = false
@@ -229,6 +295,17 @@ class CouiTopBarView @JvmOverloads constructor(
         val height = collapsedHeightPx().toFloat()
         val width = 60f * resources.displayMetrics.density
         return x >= left && x <= left + width && y >= top && y <= top + height
+    }
+
+    private fun isMoreButtonTouch(x: Float, y: Float): Boolean {
+        if (!moreShown) return false
+        val bars = rootWindowInsets?.getInsets(WindowInsets.Type.systemBars())
+        val right = (bars?.right ?: 0).toFloat()
+        val top = (bars?.top ?: 0).toFloat()
+        val height = collapsedHeightPx().toFloat()
+        val width = 60f * resources.displayMetrics.density
+        val rightEdge = this.width.toFloat() - right
+        return x >= rightEdge - width && x <= rightEdge && y >= top && y <= top + height
     }
 
     override fun onAttachedToWindow() {

@@ -39,6 +39,7 @@ import androidx.core.content.ContextCompat;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.hchen.himiuix.MiuixBasicView;
 import com.itos.coui.host.CouiConfirmDialog;
+import com.itos.coui.host.CouiInputDialog;
 import com.itos.coui.host.CouiMenuRowView;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BandCatalog;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BandStateRepository;
@@ -136,6 +137,7 @@ public final class SecondaryActivity extends AppCompatActivity {
     private BridgeScreen.ActionRow openWindow;
     private BridgeScreen.ActionRow bindingRemove;
     private BridgeScreen.ActionRow bindingRestore;
+    private TextView updateStatus;
     private String selectedAddress = "";
     private String databaseImportNote = "";
     private boolean hostSupported;
@@ -1252,6 +1254,8 @@ public final class SecondaryActivity extends AppCompatActivity {
         updateRow.getTipView().setTextSize(15);
         UiFont.apply(updateRow.getTipView(), UiFont.MEDIUM);
         updateRow.setOnClickListener(view -> checkUpdate(updateRow));
+        updateStatus = screen.caption(versionCard, "");
+        updateStatus.setVisibility(View.GONE);
         BridgeScreen.ToggleRow autoUpdate = screen.switchRow(
                 versionCard, Copy.ABOUT_AUTO_UPDATE, Copy.ABOUT_AUTO_UPDATE_SUMMARY);
         autoUpdate.setChecked(UpdatePreferences.autoCheckEnabled(this));
@@ -1275,6 +1279,14 @@ public final class SecondaryActivity extends AppCompatActivity {
                 () -> startActivity(intent(this, PAGE_DONATION)));
         donation.setSummary(Copy.ABOUT_DONATION_SUMMARY);
         donation.setIcon(rowIcon(R.drawable.ic_donation));
+
+        screen.setMoreMenu(
+                new String[]{"githubToken"},
+                new String[]{Copy.ABOUT_GITHUB_TOKEN},
+                key -> {
+                    if ("githubToken".equals(key)) showGithubTokenDialog();
+                });
+        screen.setMoreMenuVisible(true);
     }
 
     private void buildDonationPage() {
@@ -1300,12 +1312,14 @@ public final class SecondaryActivity extends AppCompatActivity {
         row.setEnabled(false);
         TextView tip = row.getTipView();
         tip.setText(Copy.ABOUT_CHECKING);
+        showUpdateStatus("");
         worker.execute(() -> {
             String message;
             String url = null;
             try {
                 UpdateChecker.Result latest = UpdateChecker.check(
-                        BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME);
+                        BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME,
+                        UpdatePreferences.githubToken(this));
                 if (latest.newer()) {
                     message = "有新版本 " + latest.versionName() + "（" + latest.versionCode() + "）。当前 "
                             + BuildConfig.VERSION_NAME + "。";
@@ -1315,8 +1329,10 @@ public final class SecondaryActivity extends AppCompatActivity {
                     message = "已是最新：" + BuildConfig.VERSION_NAME
                             + "（" + BuildConfig.VERSION_CODE + "）。";
                 }
+            } catch (UpdateChecker.RateLimitException limited) {
+                message = Copy.ABOUT_UPDATE_RATE_LIMIT;
             } catch (Exception failure) {
-                message = "检查更新中断：" + failure.getClass().getSimpleName() + "。联网后再点一次。";
+                message = Copy.ABOUT_UPDATE_INTERRUPTED;
             }
             String open = url;
             String text = message;
@@ -1324,7 +1340,7 @@ public final class SecondaryActivity extends AppCompatActivity {
                 if (isDestroyed()) return;
                 row.setEnabled(true);
                 tip.setText(Copy.ABOUT_CHECK_UPDATE);
-                Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+                showUpdateStatus(text);
                 if (open != null) {
                     try {
                         startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(open)));
@@ -1332,6 +1348,34 @@ public final class SecondaryActivity extends AppCompatActivity {
                 }
             });
         });
+    }
+
+    private void showUpdateStatus(String message) {
+        if (updateStatus == null) return;
+        boolean visible = message != null && !message.isEmpty();
+        updateStatus.setText(visible ? message : "");
+        updateStatus.setVisibility(visible ? View.VISIBLE : View.GONE);
+    }
+
+    private void showGithubTokenDialog() {
+        CouiInputDialog.show(
+                this,
+                Copy.ABOUT_GITHUB_TOKEN_TITLE,
+                Copy.ABOUT_GITHUB_TOKEN_MESSAGE,
+                Copy.ABOUT_GITHUB_TOKEN_PLACEHOLDER,
+                UpdatePreferences.githubToken(this),
+                Copy.ACTION_CANCEL,
+                Copy.ACTION_CONFIRM,
+                color(R.color.accent),
+                UiStyle.contourGlow(this),
+                null,
+                token -> {
+                    boolean saved = UpdatePreferences.setGithubToken(this, token);
+                    Toast.makeText(this,
+                            saved ? Copy.ABOUT_GITHUB_TOKEN_SAVED
+                                    : Copy.ABOUT_GITHUB_TOKEN_SAVE_INTERRUPTED,
+                            Toast.LENGTH_SHORT).show();
+                });
     }
 
     private void openAfdianDonation() {

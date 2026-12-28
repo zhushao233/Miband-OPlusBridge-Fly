@@ -2336,7 +2336,8 @@ public final class MainActivity extends AppCompatActivity {
             UpdateChecker.Result latest = null;
             try {
                 latest = UpdateChecker.check(
-                        BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME);
+                        BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME,
+                        UpdatePreferences.githubToken(this));
             } catch (Exception ignored) { }
             UpdateChecker.Result found = latest;
             main.post(() -> {

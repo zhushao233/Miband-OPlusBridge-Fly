@@ -17,15 +17,30 @@ public final class UpdateChecker {
     public record Result(boolean newer, String tag, String versionName, int versionCode,
                          String htmlUrl, String notes) {}
 
+    public static final class RateLimitException extends Exception {
+        public RateLimitException() {
+            super("GITHUB_RATE_LIMIT");
+        }
+    }
+
     private UpdateChecker() {}
 
     public static Result check(int installedCode, String installedName) throws Exception {
+        return check(installedCode, installedName, "");
+    }
+
+    public static Result check(int installedCode, String installedName, String token) throws Exception {
         HttpURLConnection connection = (HttpURLConnection) new URL(API).openConnection();
         try {
             connection.setConnectTimeout(8_000);
             connection.setReadTimeout(8_000);
             connection.setRequestProperty("Accept", "application/vnd.github+json");
             connection.setRequestProperty("User-Agent", OWNER_REPO);
+            String credential = token == null ? "" : token.trim();
+            if (!credential.isEmpty()
+                    && credential.indexOf('\r') < 0 && credential.indexOf('\n') < 0) {
+                connection.setRequestProperty("Authorization", "Bearer " + credential);
+            }
             int status = connection.getResponseCode();
             InputStream stream = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
             if (stream == null) throw new IllegalStateException("UPDATE_HTTP_" + status);
@@ -33,6 +48,7 @@ public final class UpdateChecker {
             try (InputStream in = stream) {
                 body = read(in);
             }
+            if (isRateLimitResponse(status)) throw new RateLimitException();
             if (status == 404) return new Result(false, "", installedName, installedCode, PAGE, "正式版本发布后会显示在这里。");
             if (status >= 400) throw new IllegalStateException("UPDATE_HTTP_" + status);
             JSONObject json = new JSONObject(body);
@@ -48,6 +64,10 @@ public final class UpdateChecker {
         } finally {
             connection.disconnect();
         }
+    }
+
+    static boolean isRateLimitResponse(int status) {
+        return status == 403 || status == 429;
     }
 
     static Parsed parseTag(String tag, String fallbackName) {

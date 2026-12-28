@@ -115,6 +115,18 @@ public final class Copy {
     public static final String ABOUT_UPDATE_FOUND = "发现新版本";
     public static final String ABOUT_UPDATE_LATER = "稍后";
     public static final String ABOUT_UPDATE_VIEW = "查看更新";
+    public static final String ABOUT_UPDATE_RATE_LIMIT =
+            "Github API速率限制，请检查代理或者配置Github token。";
+    public static final String ABOUT_UPDATE_INTERRUPTED = "检查更新中断，请稍后再试。";
+    public static final String ABOUT_GITHUB_TOKEN = "Github Token";
+    public static final String ABOUT_GITHUB_TOKEN_TITLE = "GitHub Token";
+    public static final String ABOUT_GITHUB_TOKEN_MESSAGE =
+            "请在此处粘贴你的 GitHub Personal Access Token (PAT)。此 Token 将仅用于提高 API 请求速率限制，无需任何特殊权限。它将存储在此设备的本地。";
+    public static final String ABOUT_GITHUB_TOKEN_PLACEHOLDER = "Personal Access Token";
+    public static final String ABOUT_GITHUB_TOKEN_CLEAR = "清除";
+    public static final String ABOUT_GITHUB_TOKEN_SAVED = "Github Token 已保存";
+    public static final String ABOUT_GITHUB_TOKEN_SAVE_INTERRUPTED =
+            "Github Token 保存中断，再点一次。";
     public static final String ABOUT_COMMUNITY = "社区";
     public static final String ABOUT_SUPPORT = "支持";
     public static final String ABOUT_DONATION = "打赏";
@@ -171,6 +183,7 @@ public final class Copy {
     public static final String BINDING_SELECT_FIRST = "先在上方选择一只已配对设备。";
 
     public static final String ACTION_CANCEL = "取消";
+    public static final String ACTION_CONFIRM = "确定";
     public static final String ACTION_RESTORE = "恢复";
     public static final String ACTION_REMOVE = "移除";
 
