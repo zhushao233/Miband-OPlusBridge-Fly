@@ -23,8 +23,19 @@ public final class BandLockedOnlyTest {
 
     @Test public void anAnswerWithoutTheSwitchReadsAsOff() {
         assertEquals(Boolean.FALSE, BandLockedOnly.reported(setting(14, 0)));
-        assertEquals(Boolean.FALSE, BandLockedOnly.reported(BandDndCommand.syncWithPhone(true).toBuilder()
+        var emptyNotificationSettings = XiaomiProto.Command.newBuilder().setType(2).setSubtype(14)
+                .setSystem(XiaomiProto.System.newBuilder().setMiscSettingSet(
+                        XiaomiProto.MiscSettingSet.newBuilder().setMiscNotificationSettings(
+                                XiaomiProto.MiscNotificationSettings.newBuilder())))
+                .build();
+        assertEquals(Boolean.FALSE, BandLockedOnly.reported(emptyNotificationSettings));
+    }
+
+    @Test public void aDndOnlyAnswerSaysNothingAboutTheSwitch() {
+        assertNull(BandLockedOnly.reported(BandDndCommand.syncWithPhone(true).toBuilder()
                 .setSubtype(14).build()));
+        assertNull(BandLockedOnly.reported(BandDndCommand.syncWithPhone(true).toBuilder()
+                .setSubtype(42).build()));
     }
 
     @Test public void otherPacketsLeaveTheStoredValueAlone() {
@@ -33,6 +44,20 @@ public final class BandLockedOnlyTest {
         assertNull(BandLockedOnly.reported(BandDndCommand.syncWithPhone(true)));
         assertNull(BandLockedOnly.reported(BandDndCommand.state(true)));
         assertNull(BandLockedOnly.reported(setting(14, 1).toBuilder().setType(7).build()));
+    }
+
+    @Test public void blocksOnlyAnEnabledLitUnlockedPhone() {
+        assertTrue(BandLockedOnly.shouldBlock(true, true, false));
+        assertFalse(BandLockedOnly.shouldBlock(true, false, false));
+        assertFalse(BandLockedOnly.shouldBlock(true, true, true));
+        assertFalse(BandLockedOnly.shouldBlock(false, true, false));
+    }
+
+    @Test public void storedSwitchBelongsToOneBand() {
+        assertEquals("bandLockedOnly.band-a", BandLockedOnly.keyFor("band-a", "AA:BB"));
+        assertEquals("bandLockedOnly.AA:BB", BandLockedOnly.keyFor("", "AA:BB"));
+        assertEquals("bandLockedOnly.none", BandLockedOnly.keyFor("", ""));
+        assertNotEquals(BandLockedOnly.keyFor("band-a", ""), BandLockedOnly.keyFor("band-b", ""));
     }
 
     private static XiaomiProto.Command setting(int subtype, int lockedOnly) {

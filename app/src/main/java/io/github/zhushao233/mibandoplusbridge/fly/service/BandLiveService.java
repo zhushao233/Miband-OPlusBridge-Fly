@@ -235,8 +235,6 @@ public final class BandLiveService extends Service {
     /** The band's own 同步手机勿扰 switch. Off is the user's choice there, and it outlives a link. */
     private final io.github.zhushao233.mibandoplusbridge.fly.notify.BandDndSync dndSync =
             new io.github.zhushao233.mibandoplusbridge.fly.notify.BandDndSync();
-    /** The band said on this link whether notifications wait for a locked phone. */
-    private volatile boolean lockedOnlyHeard;
     private final Runnable dndAskFallback = this::dndAskTimedOut;
     private static final String FEATURES = "features";
     private static final String DND_SYNC_OFF_KEY = "dndSyncOff";
@@ -2237,7 +2235,6 @@ public final class BandLiveService extends Service {
                         maybeWakeCatchup(now, sessionStartAtMs, evidence);
                         healthReplay.request();
                         dndSync.newLink();
-                        lockedOnlyHeard = false;
                         main.removeCallbacks(dndAskFallback);
                         if (!(night && restartCooldown)) {
                             queue.send(realtimeStats(REALTIME_STATS_START));
@@ -3323,8 +3320,6 @@ public final class BandLiveService extends Service {
     private void dndAskTimedOut() {
         if (!dndSync.waiting()) return;
         io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this, "DND_SYNC_SWITCH quiet");
-        // A stored value may come from another band. Without an answer every post goes out.
-        if (!lockedOnlyHeard) bandLockedOnly(false);
         var queue = commands;
         if (dndSync.answered(null) && queue != null && !stopRequested) mirrorDnd(queue);
     }
@@ -3367,7 +3362,6 @@ public final class BandLiveService extends Service {
     private void noteBandLockedOnly(nodomain.freeyourgadget.gadgetbridge.proto.xiaomi.XiaomiProto.Command command) {
         Boolean enabled = io.github.zhushao233.mibandoplusbridge.fly.notify.BandLockedOnly.reported(command);
         if (enabled == null) return;
-        lockedOnlyHeard = true;
         io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this, "BAND_NOTIFY_SWITCH lockedOnly="
                 + (enabled ? "on" : "off") + " subtype=" + command.getSubtype());
         bandLockedOnly(enabled);
