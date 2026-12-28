@@ -923,6 +923,7 @@ public final class MainActivity extends AppCompatActivity {
                 () -> startActivity(SecondaryActivity.intent(this,
                         SecondaryActivity.PAGE_DEVICE_CENTER)));
         deviceCenter.setSummary("手机媒体控制、播放设备切换和媒体音量");
+        deviceCenter.setIcon(rowIcon(R.drawable.ic_device_center));
 
         voiceAssistantRow = toolsPage.navRow(compatibility, "语音助手",
                 () -> startActivity(SecondaryActivity.intent(this, SecondaryActivity.PAGE_VOICE)));
