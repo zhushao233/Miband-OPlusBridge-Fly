@@ -58,6 +58,7 @@ import io.github.zhushao233.mibandoplusbridge.fly.data.UpdatePreferences;
 import io.github.zhushao233.mibandoplusbridge.fly.integration.CredentialProvider;
 import io.github.zhushao233.mibandoplusbridge.fly.integration.DeviceCardProvider;
 import io.github.zhushao233.mibandoplusbridge.fly.integration.HealthQueueProvider;
+import io.github.zhushao233.mibandoplusbridge.fly.notify.BandLockedOnly;
 import io.github.zhushao233.mibandoplusbridge.fly.notify.BandNotificationListener;
 import io.github.zhushao233.mibandoplusbridge.fly.notify.LiveNotificationSettings;
 import io.github.zhushao233.mibandoplusbridge.fly.notify.LiveNoticeTemplate;
@@ -136,6 +137,7 @@ public final class MainActivity extends AppCompatActivity {
     private TextView connectionStatus;
     private TextView connectionArrow;
     private TextView deviceSub;
+    private TextView bandRuleLine;
     private ImageView heroStatusIcon;
     private TextView batteryValue;
     private TextView lastSyncValue;
@@ -543,6 +545,10 @@ public final class MainActivity extends AppCompatActivity {
         deviceSub = text(13, R.color.on_surface_variant, false);
         copy.addView(deviceSub, textParams(0, 0, 0, 0));
 
+        bandRuleLine = text(12, R.color.on_surface_variant, false);
+        copy.addView(bandRuleLine, textParams(0, 0, 0, 0));
+        bandRuleLine.setVisibility(View.GONE);
+
         FrameLayout artStack = new FrameLayout(this);
         LinearLayout.LayoutParams artParams = new LinearLayout.LayoutParams(dp(82), dp(100));
         artParams.leftMargin = dp(8);
@@ -811,6 +817,8 @@ public final class MainActivity extends AppCompatActivity {
         refreshNotices();
         refreshPermissionRows();
         refreshSettingsRows();
+        setOptional(bandRuleLine, BandLockedOnly.enabled(this)
+                ? "手环已开启「仅锁屏时通知」，亮屏时的通知会留在手机上。" : "");
 
         var state = LocalPrefs.open(this, "band-state");
         boolean registered = new BandStateRepository(this).isRegistered();
