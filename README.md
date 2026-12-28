@@ -17,6 +17,8 @@ LSP仓库: https://github.com/Xposed-Modules-Repo/io.github.zhushao233.mibandopl
 
 完整兼容范围与验证状态见 [设备支持列表](DEVICE_SUPPORT.md)。
 
+**声明**：本仓库主要部分均为 AIGC，可能有缺陷，欢迎审查和 PR。
+
 ## 社区
 
  **Telegram 频道:**
@@ -39,6 +41,8 @@ LSP仓库: https://github.com/Xposed-Modules-Repo/io.github.zhushao233.mibandopl
   手环连接卡片的标题与正文；变量可点按或拖入输入框，倒计时可选秒级胶囊、分钟级正文变量或隐藏。
 - **工具**：天气同步、入睡后暂停音乐、闹钟、协议测试、设备日志导出。
 - **辅助功能**：在「设置 → 辅助功能」中打开 AstroBox；打开前先断手环连接，回到桥接后自动恢复连接。
+- **更新检查**：关于页支持自动与手动检查更新，可配置本地 GitHub Token 以缓解 GitHub API
+  速率限制；检查结果与速率限制提示直接在关于页内显示。
 - **Health Connect 中枢**：在工具页底部的「拓展」中开启后，把本机健康记录单向镜像到
   系统 Health Connect，覆盖步数、心率、静息心率、血氧与睡眠阶段。
 - **语音助手**：接管手环原生语音页，把手环上传的 Opus 音频转写后交给所配置的模型，
@@ -125,7 +129,7 @@ Health Connect，不改变 OPPO 健康原有的写入链路，也不依赖新的
 相对原始上游，本仓库包含以下已经合入的二次开发：
 
 - **独立发行**：新的 `applicationId`、启动器名称「米系穿戴桥接」（关于页显示全名
-  「米系穿戴桥接·飞跃版」）、版本号 `1.16.8`，更新检查指向本仓库 Releases。
+  「米系穿戴桥接·飞跃版」）、版本号 `1.16.9`，更新检查指向本仓库 Releases。
 - **COUI 界面翻新**（原 fork PR #12，随 1.13.0 合入）：ColorOS 17 风格底栏、模糊顶栏、
   大标题折叠、短页面折叠、越界回弹与跟手位移；`coui/` 为 COUI-Kit 的本地源码 fork。
 - **手环语音助手**（原 fork PR #11，随 1.14.0 合入）：AIVS 指令编解码、Opus 解码与本地语音活动检测、
@@ -138,7 +142,7 @@ Health Connect，不改变 OPPO 健康原有的写入链路，也不依赖新的
 | --- | --- | --- |
 | 包名 | `io.github.miam1ku.mibandoplusbridge` | `io.github.zhushao233.mibandoplusbridge.fly` |
 | 应用名 | 米系穿戴桥接 | 米系穿戴桥接·飞跃版 |
-| 版本号 | 上游版本号 | `1.16.8`（Fly 独立编号，与上游版本不可直接比较） |
+| 版本号 | 上游版本号 | `1.16.9`（Fly 独立编号，与上游版本不可直接比较） |
 | 数据 | 旧包独立保存 | 新包独立保存，需要重新导入绑定 |
 
 两个包名不同，技术上可以同时安装，但同一时间通常只能有一个模块实例运行。
@@ -191,8 +195,8 @@ OPLUSBAND_KEY_PASSWORD
 Debug 与 Release APK，并把两者发布到本仓库的 Releases：
 
 ```bash
-git tag -a 149-1.16.8 -m "1.16.8（149）"
-git push origin 149-1.16.8
+git tag -a 150-1.16.9 -m "1.16.9（150）"
+git push origin 150-1.16.9
 ```
 
 仓库 Secrets 需要配置：
