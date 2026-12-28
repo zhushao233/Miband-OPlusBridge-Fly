@@ -27,12 +27,11 @@ public final class TransportObservationTest {
         assertEquals(TransportObservation.APP_CAPABILITY | TransportObservation.ZEN_RULE_SYNC, sent);
     }
 
-    @Test public void deviceCenterAddsMilinkOnlyInEnabledDebugBuild() {
+    @Test public void deviceCenterAddsMilinkWhenEnabled() {
         int captured = TransportObservation.APP_CAPABILITY;
-        assertEquals(captured, TransportObservation.withDeviceCenter(captured, true, false));
-        assertEquals(captured, TransportObservation.withDeviceCenter(captured, false, true));
+        assertEquals(captured, TransportObservation.withDeviceCenter(captured, false));
         int experimental = TransportObservation.withDeviceCenter(
-                TransportObservation.withZenRuleSync(captured), true, true);
+                TransportObservation.withZenRuleSync(captured), true);
         assertEquals(0x19016F6, experimental);
         assertEquals(TransportObservation.MILINK, experimental & TransportObservation.MILINK);
         assertEquals(TransportObservation.ZEN_RULE_SYNC, experimental & TransportObservation.ZEN_RULE_SYNC);

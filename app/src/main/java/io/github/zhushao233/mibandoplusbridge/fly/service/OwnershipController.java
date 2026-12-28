@@ -362,6 +362,12 @@ public final class OwnershipController {
                 + "com.heytap.health.watch.commonnotification.HeytapNotificationListenerService";
     }
 
+    /** Media sessions and notification fallback read through this app's own listener. */
+    static String allowBridgeListenerCommand() {
+        return "cmd notification allow_listener " + BRIDGE + "/"
+                + BRIDGE + ".notify.BandNotificationListener";
+    }
+
     /** Drops host-side device caches after the active binding changes. The user reopens the host UI. */
     public static boolean invalidateHosts() {
         try {
@@ -377,6 +383,15 @@ public final class OwnershipController {
     public static boolean allowHealthListener() {
         try {
             execute(allowHealthListenerCommand(), 8);
+            return true;
+        } catch (Failure failure) {
+            return false;
+        }
+    }
+
+    public static boolean allowBridgeListener() {
+        try {
+            execute(allowBridgeListenerCommand(), 8);
             return true;
         } catch (Failure failure) {
             return false;

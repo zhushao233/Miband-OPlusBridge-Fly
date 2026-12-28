@@ -29,6 +29,9 @@ public final class PhoneMusic {
     private static int lastState = Integer.MIN_VALUE;
     private static int lastVolume = Integer.MIN_VALUE;
     private static String lastPackage = "";
+    private static String lastTrack = "";
+    private static String lastArtist = "";
+    private static int lastDuration = Integer.MIN_VALUE;
     private static String lastDrop = "";
 
     private static final MediaController.Callback callback = new MediaController.Callback() {
@@ -95,6 +98,9 @@ public final class PhoneMusic {
         if (controller != null) controller.unregisterCallback(callback);
         controller = null;
         lastState = Integer.MIN_VALUE;
+        lastTrack = "";
+        lastArtist = "";
+        lastDuration = Integer.MIN_VALUE;
         Log.i(TAG, "MUSIC_WATCH detached");
     }
 
@@ -170,25 +176,36 @@ public final class PhoneMusic {
             drop("limit", pkg, state, volume);
             return;
         }
-        if (state == lastState && volume == lastVolume && pkg.equals(lastPackage) && !"refresh".equals(reason)) {
-            return;
-        }
         android.media.MediaMetadata metadata = current == null ? null : current.getMetadata();
         String track = metadata == null ? "" : metadata.getString(android.media.MediaMetadata.METADATA_KEY_TITLE);
         String artist = metadata == null ? "" : metadata.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST);
+        if (track == null) track = "";
+        if (artist == null) artist = "";
+        if (state == 0) {
+            track = "";
+            artist = "";
+        }
         long positionMs = playback == null ? 0 : playback.getPosition();
         long durationMs = metadata == null ? 0 : metadata.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION);
         int position = positionMs <= 0 ? 0 : (int) Math.min(Integer.MAX_VALUE, positionMs / 1000L);
         int duration = durationMs <= 0 ? 0 : (int) Math.min(Integer.MAX_VALUE, durationMs / 1000L);
+        if (!"refresh".equals(reason) && sameOutput(state, volume, pkg, track, artist, duration,
+                lastState, lastVolume, lastPackage, lastTrack, lastArtist, lastDuration)) {
+            return;
+        }
         try {
             var command = state == 0
                     ? BandMusicCommand.nothing(volume)
-                    : BandMusicCommand.playback(volume, track == null ? "" : track, artist == null ? "" : artist,
+                    : BandMusicCommand.playback(volume, track, artist,
                             position, duration, state == 1);
             BandLiveService.sendSessionCommand(BandMusicCommand.fit(command, limit));
+            BandLiveService.updateDeviceCenterMusic(state, track, artist, position, duration, volume);
             lastState = state;
             lastVolume = volume;
             lastPackage = pkg;
+            lastTrack = track;
+            lastArtist = artist;
+            lastDuration = duration;
             lastDrop = "";
             String line = "MUSIC_OUT reason=" + reason + " pkg=" + (pkg.isBlank() ? "none" : pkg)
                     + " state=" + state + " volume=" + volume;
@@ -198,6 +215,16 @@ public final class PhoneMusic {
             Log.i(TAG, "MUSIC_SEND_FAILED " + failure.getClass().getSimpleName());
             SessionLog.line(service, "MUSIC_SEND_FAILED " + failure.getClass().getSimpleName());
         }
+    }
+
+    static boolean sameOutput(int state, int volume, String pkg, String track, String artist, int duration,
+                              int previousState, int previousVolume, String previousPackage,
+                              String previousTrack, String previousArtist, int previousDuration) {
+        return state == previousState && volume == previousVolume
+                && duration == previousDuration
+                && java.util.Objects.equals(pkg, previousPackage)
+                && java.util.Objects.equals(track, previousTrack)
+                && java.util.Objects.equals(artist, previousArtist);
     }
 
     private static void applyKey(int key, int requestedPercent) {

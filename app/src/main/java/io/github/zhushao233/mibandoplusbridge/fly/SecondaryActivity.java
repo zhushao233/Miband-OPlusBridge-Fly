@@ -82,6 +82,7 @@ public final class SecondaryActivity extends AppCompatActivity {
     public static final String PAGE_SLEEP = "sleep";
     public static final String PAGE_PERMISSIONS = "permissions";
     public static final String PAGE_VOICE = "voice";
+    public static final String PAGE_DEVICE_CENTER = "deviceCenter";
     public static final String PAGE_BINDING = "binding";
     public static final String PAGE_DEBUG = "debug";
 
@@ -115,6 +116,7 @@ public final class SecondaryActivity extends AppCompatActivity {
 
     private BridgeScreen.ToggleRow voiceAssistantEnabled;
     private BridgeScreen.ToggleRow voiceAssistantCaptureRaw;
+    private BridgeScreen.ToggleRow deviceCenterEnabledRow;
     private CouiMenuRowView voiceProviderRow;
     private VoiceAssistantPreset voicePreset = VoiceAssistantPreset.OPENAI;
     private AppCompatEditText voiceBaseUrlInput;
@@ -161,6 +163,7 @@ public final class SecondaryActivity extends AppCompatActivity {
             case PAGE_SLEEP -> buildSleepProtectionPage();
             case PAGE_PERMISSIONS -> buildPermissionsPage();
             case PAGE_VOICE -> buildVoiceAssistantPage();
+            case PAGE_DEVICE_CENTER -> buildDeviceCenterPage();
             case PAGE_BINDING -> buildBindingPage();
             case PAGE_DEBUG -> buildDebugPage();
             default -> buildAboutPage();
@@ -176,6 +179,7 @@ public final class SecondaryActivity extends AppCompatActivity {
             case PAGE_SLEEP -> Copy.SLEEP_PROTECTION;
             case PAGE_PERMISSIONS -> Copy.SETTINGS_PERMISSION_ROW;
             case PAGE_VOICE -> "语音助手";
+            case PAGE_DEVICE_CENTER -> "融合设备中心";
             case PAGE_BINDING -> Copy.SETTINGS_BINDING;
             case PAGE_DEBUG -> Copy.SETTINGS_DEBUG;
             default -> Copy.SETTINGS_ABOUT;
@@ -741,6 +745,40 @@ public final class SecondaryActivity extends AppCompatActivity {
         if (sleepProtectionInputHint == null) return;
         sleepProtectionInputHint.setText(message);
         screen.setTone(sleepProtectionInputHint, attention ? Tone.ATTENTION : Tone.ACTIVE);
+    }
+
+    // ---- device center page ----
+
+    private void buildDeviceCenterPage() {
+        LinearLayout intro = screen.noticeCard(Tone.NEUTRAL);
+        screen.title(intro, "在手表上管理手机播放");
+        screen.bodyText(intro,
+                "开启后，手环的融合设备中心显示「我的手机」和耳机播放目标，"
+                        + "同步媒体信息，并支持播放控制、播放设备切换和媒体音量调节。");
+
+        screen.heading("功能开关");
+        LinearLayout controls = screen.card();
+        deviceCenterEnabledRow = screen.switchRow(controls, "启用融合设备中心",
+                "默认关闭，开启后重新连接手环即可看到入口。");
+        deviceCenterEnabledRow.setChecked(BandLiveService.deviceCenterEnabled(this));
+        deviceCenterEnabledRow.setOnStateChangeListener(checked -> {
+            if (!BandLiveService.setDeviceCenterEnabled(this, checked)) {
+                Toast.makeText(this, "开关状态保存中断，再拨一次即可。",
+                        Toast.LENGTH_SHORT).show();
+                return false;
+            }
+            if (checked) BandLiveService.ensureProcess(this);
+            return true;
+        });
+        screen.caption(controls, "关闭后重新连接手环，对应入口会随能力声明一起收起。");
+
+        screen.heading("稳定范围");
+        LinearLayout scope = screen.card();
+        screen.bodyText(scope,
+                "• 我的手机：歌曲、播放状态与播放控制\n"
+                        + "• 播放设备：在手机与耳机之间切换\n"
+                        + "• 媒体音量：手环显示手机音量并支持调节");
+        screen.caption(scope, "当前聚焦手机媒体能力；耳机模式控制和智能家居设备留待后续专项验证。");
     }
 
     // ---- voice assistant page ----

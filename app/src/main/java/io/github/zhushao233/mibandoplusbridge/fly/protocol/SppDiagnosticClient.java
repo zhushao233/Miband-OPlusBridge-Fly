@@ -10,7 +10,6 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import com.google.protobuf.ByteString;
-import io.github.zhushao233.mibandoplusbridge.fly.BuildConfig;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BandDisplaySettings;
 import io.github.zhushao233.mibandoplusbridge.fly.data.MiProductImage;
 import io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog;
@@ -132,9 +131,9 @@ public final class SppDiagnosticClient implements AutoCloseable {
         if (strictProtocol) throw new Failure(strictCode);
     }
 
-    static int authCapability(int captured, boolean debugBuild, boolean deviceCenterEnabled) {
+    static int authCapability(int captured, boolean deviceCenterEnabled) {
         return TransportObservation.withDeviceCenter(
-                TransportObservation.withZenRuleSync(captured), debugBuild, deviceCenterEnabled);
+                TransportObservation.withZenRuleSync(captured), deviceCenterEnabled);
     }
 
     static XiaomiProto.AuthDeviceInfo authDeviceInfo(int sdkInt, String model, String region, int capability) {
@@ -621,7 +620,7 @@ public final class SppDiagnosticClient implements AutoCloseable {
             Arrays.fill(binding.key(), (byte) 0);
             if (!session.verifyWatchProof(watchNonce.getHmac().toByteArray())) throw new Failure("CREDENTIAL_REFRESH_REQUIRED");
             boolean deviceCenterCapability = BandLiveService.deviceCenterEnabled(context);
-            int capability = authCapability(binding.capability(), BuildConfig.DEBUG, deviceCenterCapability);
+            int capability = authCapability(binding.capability(), deviceCenterCapability);
             SessionLog.line(context, "DC_CAPABILITY milink=" + deviceCenterCapability
                     + " value=0x" + Integer.toHexString(capability));
             var phoneInfo = authDeviceInfo(Build.VERSION.SDK_INT, Build.MODEL,

@@ -20,4 +20,10 @@ public final class OwnershipShellQuoteTest {
         assertEquals("cmd notification allow_dnd io.github.zhushao233.mibandoplusbridge.fly",
                 OwnershipController.allowDndCommand());
     }
+
+    @Test public void allowsOwnListenerForMediaSessions() {
+        assertEquals("cmd notification allow_listener io.github.zhushao233.mibandoplusbridge.fly/"
+                        + "io.github.zhushao233.mibandoplusbridge.fly.notify.BandNotificationListener",
+                OwnershipController.allowBridgeListenerCommand());
+    }
 }

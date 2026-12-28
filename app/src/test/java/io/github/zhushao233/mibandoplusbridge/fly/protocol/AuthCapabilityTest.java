@@ -8,26 +8,19 @@ import static org.junit.Assert.assertEquals;
 public final class AuthCapabilityTest {
     @Test public void defaultAuthenticationKeepsOfficialCapabilityAndAddsDnd() {
         int capability = SppDiagnosticClient.authCapability(
-                TransportObservation.APP_CAPABILITY, true, false);
+                TransportObservation.APP_CAPABILITY, false);
         assertEquals(0x19016E6, capability);
         assertEquals(0, capability & TransportObservation.MILINK);
     }
 
-    @Test public void enabledDebugDeviceCenterAdvertisesMilinkInAuthDeviceInfo() {
+    @Test public void enabledDeviceCenterAdvertisesMilinkInAuthDeviceInfo() {
         int capability = SppDiagnosticClient.authCapability(
-                TransportObservation.APP_CAPABILITY, true, true);
+                TransportObservation.APP_CAPABILITY, true);
         assertEquals(0x19016F6, capability);
         var info = SppDiagnosticClient.authDeviceInfo(36, "test-phone", "CN", capability);
         assertEquals(capability, info.getUnknown3());
         assertEquals(36f, info.getPhoneApiLevel(), 0f);
         assertEquals("test-phone", info.getPhoneName());
         assertEquals("CN", info.getRegion());
-    }
-
-    @Test public void releaseBuildNeverAdvertisesMilink() {
-        int capability = SppDiagnosticClient.authCapability(
-                TransportObservation.APP_CAPABILITY, false, true);
-        assertEquals(0x19016E6, capability);
-        assertEquals(0, capability & TransportObservation.MILINK);
     }
 }

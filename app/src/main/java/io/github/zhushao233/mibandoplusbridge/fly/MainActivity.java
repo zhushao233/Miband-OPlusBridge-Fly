@@ -919,6 +919,10 @@ public final class MainActivity extends AppCompatActivity {
             showStatus("GPS 中继已开启，手表运动会使用手机定位。");
             return true;
         });
+        MiuixBasicView deviceCenter = toolsPage.navRow(compatibility, "融合设备中心",
+                () -> startActivity(SecondaryActivity.intent(this,
+                        SecondaryActivity.PAGE_DEVICE_CENTER)));
+        deviceCenter.setSummary("手机媒体控制、播放设备切换和媒体音量");
 
         voiceAssistantRow = toolsPage.navRow(compatibility, "语音助手",
                 () -> startActivity(SecondaryActivity.intent(this, SecondaryActivity.PAGE_VOICE)));

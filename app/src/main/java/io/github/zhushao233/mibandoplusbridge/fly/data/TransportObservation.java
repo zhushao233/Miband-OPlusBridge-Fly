@@ -21,9 +21,9 @@ public final class TransportObservation {
         return captured | ZEN_RULE_SYNC;
     }
 
-    /** Only the Debug device-center experiment may advertise MiLink. */
-    public static int withDeviceCenter(int captured, boolean debugBuild, boolean enabled) {
-        if (!debugBuild || !enabled) return captured;
+    /** The opt-in device-center bridge advertises MiLink in both debug and release builds. */
+    public static int withDeviceCenter(int captured, boolean enabled) {
+        if (!enabled) return captured;
         return captured | MILINK;
     }
 

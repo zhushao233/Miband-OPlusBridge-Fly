@@ -62,11 +62,27 @@ public final class DeviceCenterJsonTest {
         assertTrue(DeviceCenterJson.decode("not-json").isEmpty());
     }
 
-    @Test public void policyRequiresDebugSwitchSessionAndRegistration() {
-        assertTrue(DeviceCenterPolicy.canSend(true, true, true, true));
-        assertFalse(DeviceCenterPolicy.canSend(false, true, true, true));
-        assertFalse(DeviceCenterPolicy.canSend(true, false, true, true));
-        assertFalse(DeviceCenterPolicy.canSend(true, true, false, true));
-        assertFalse(DeviceCenterPolicy.canSend(true, true, true, false));
+    @Test public void policyRequiresSwitchSessionAndRegistration() {
+        assertTrue(DeviceCenterPolicy.canSend(true, true, true));
+        assertFalse(DeviceCenterPolicy.canSend(false, true, true));
+        assertFalse(DeviceCenterPolicy.canSend(true, false, true));
+        assertFalse(DeviceCenterPolicy.canSend(true, true, false));
+    }
+
+    @Test public void stableDevicesKeepOnlyPhoneAndHeadsetTargets() {
+        var devices = List.of(
+                DeviceCenterDevice.simple("phone", "android:phone", "我的手机",
+                        DeviceCenterDevice.Kind.PHONE),
+                DeviceCenterDevice.simple("pad", "cos:pad", "平板",
+                        DeviceCenterDevice.Kind.TABLET),
+                DeviceCenterDevice.simple("tv", "cos:tv", "电视",
+                        DeviceCenterDevice.Kind.TV),
+                DeviceCenterDevice.simple("dots", "cos:dots", "耳机",
+                        DeviceCenterDevice.Kind.HEADSET));
+        var stable = DeviceCenterPolicy.stableDevices(devices);
+        assertEquals(2, stable.size());
+        assertEquals(DeviceCenterDevice.Kind.PHONE, stable.get(0).kind());
+        assertEquals(DeviceCenterDevice.Kind.HEADSET, stable.get(1).kind());
+        assertTrue(DeviceCenterPolicy.stableDevices(null).isEmpty());
     }
 }

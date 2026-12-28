@@ -13,4 +13,15 @@ public final class PhoneMusicTest {
         assertEquals(0, PhoneMusic.bandState(PlaybackState.STATE_STOPPED));
         assertEquals(0, PhoneMusic.bandState(PlaybackState.STATE_NONE));
     }
+
+    @Test public void metadataChangesAreNotSuppressedAsDuplicates() {
+        assertFalse(PhoneMusic.sameOutput(1, 30, "com.spotify.music", "Next", "Artist", 220,
+                1, 30, "com.spotify.music", "Previous", "Artist", 220));
+        assertFalse(PhoneMusic.sameOutput(1, 30, "com.spotify.music", "Title", "Artist", 220,
+                1, 30, "com.spotify.music", "Title", "Other", 220));
+        assertFalse(PhoneMusic.sameOutput(1, 30, "com.spotify.music", "Title", "Artist", 220,
+                1, 30, "com.spotify.music", "Title", "Artist", 0));
+        assertTrue(PhoneMusic.sameOutput(1, 30, "com.spotify.music", "Title", "Artist", 220,
+                1, 30, "com.spotify.music", "Title", "Artist", 220));
+    }
 }

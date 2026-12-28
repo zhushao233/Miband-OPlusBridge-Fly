@@ -374,22 +374,25 @@ public final class BandLiveService extends Service {
         } catch (java.util.concurrent.RejectedExecutionException stopping) { }
     }
 
-    /** Experimental MiLink device-center bridge. Keep this off unless it is being tested. */
+    /** Opt-in MiLink bridge for phone media control, playback routing, and media volume. */
     public static boolean deviceCenterEnabled(Context context) {
-        if (!io.github.zhushao233.mibandoplusbridge.fly.BuildConfig.DEBUG) return false;
         return io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs
                 .open(context, FEATURES).getBoolean("deviceCenter", false);
     }
 
-    public static void setDeviceCenterEnabled(Context context, boolean enabled) {
-        boolean value = enabled && io.github.zhushao233.mibandoplusbridge.fly.BuildConfig.DEBUG;
-        io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs
-                .open(context, FEATURES).edit().putBoolean("deviceCenter", value).commit();
+    public static boolean setDeviceCenterEnabled(Context context, boolean enabled) {
+        boolean saved = io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs
+                .open(context, FEATURES).edit().putBoolean("deviceCenter", enabled).commit();
+        if (!saved) return false;
+        if (enabled) {
+            io.github.zhushao233.mibandoplusbridge.fly.notify.BandNotificationListener.ensureEnabled(context);
+            ensureDeviceCenterListener(context);
+        }
         BandLiveService live = instance;
-        if (live == null) return;
+        if (live == null) return true;
         try {
             live.coordinator.execute(() -> {
-                if (!value) {
+                if (!enabled) {
                     live.deviceCenterOutbox.clear();
                     return;
                 }
@@ -398,6 +401,43 @@ public final class BandLiveService extends Service {
                 live.scheduleDeviceCenterFlush(live.sessionEpoch);
             });
         } catch (java.util.concurrent.RejectedExecutionException stopping) { }
+        return true;
+    }
+
+    private static final long DEVICE_CENTER_LISTENER_GAP_MS = 30_000L;
+    private static final java.util.concurrent.atomic.AtomicLong deviceCenterListenerAt =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /** Grants the app's own notification listener on this ROM so media sessions can be read. */
+    public static void ensureDeviceCenterListener(Context context) {
+        if (context == null || !deviceCenterEnabled(context)) return;
+        Context app = context.getApplicationContext();
+        final Context target = app == null ? context : app;
+        if (io.github.zhushao233.mibandoplusbridge.fly.notify.BandNotificationListener.accessGranted(target)) {
+            target.getMainExecutor().execute(
+                    () -> io.github.zhushao233.mibandoplusbridge.fly.notify.BandNotificationListener.ensureEnabled(target));
+            return;
+        }
+        long now = android.os.SystemClock.elapsedRealtime();
+        long previous = deviceCenterListenerAt.get();
+        if (previous != 0 && now - previous < DEVICE_CENTER_LISTENER_GAP_MS) return;
+        if (!deviceCenterListenerAt.compareAndSet(previous, now)) return;
+        HostKeepAlive.runRoot(() -> grantDeviceCenterListener(target));
+    }
+
+    private static void grantDeviceCenterListener(Context context) {
+        if (context == null || !deviceCenterEnabled(context)) return;
+        if (io.github.zhushao233.mibandoplusbridge.fly.notify.BandNotificationListener.accessGranted(context)) {
+            context.getMainExecutor().execute(
+                    () -> io.github.zhushao233.mibandoplusbridge.fly.notify.BandNotificationListener.ensureEnabled(context));
+            return;
+        }
+        boolean granted = OwnershipController.allowBridgeListener();
+        io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(context,
+                "DC_LISTENER_ALLOW " + (granted ? "ok" : "failed"));
+        if (!granted) return;
+        context.getMainExecutor().execute(
+                () -> io.github.zhushao233.mibandoplusbridge.fly.notify.BandNotificationListener.ensureEnabled(context));
     }
 
     public static void onSpaceDevices(Context context) {
@@ -1034,7 +1074,6 @@ public final class BandLiveService extends Service {
     private boolean deviceCenterAllowed() {
         try {
             return io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterPolicy.canSend(
-                    io.github.zhushao233.mibandoplusbridge.fly.BuildConfig.DEBUG,
                     deviceCenterEnabled(this),
                     notificationSessionReady(this),
                     new BandStateRepository(this).isRegistered());
@@ -1066,7 +1105,8 @@ public final class BandLiveService extends Service {
 
     private List<io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterDevice> loadStoredSpaceDevices(
             String payload) {
-        var decoded = io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterJson.decode(payload);
+        var decoded = io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterPolicy.stableDevices(
+                io.github.zhushao233.mibandoplusbridge.fly.devicecenter.DeviceCenterJson.decode(payload));
         String identity = "phone";
         try {
             String androidId = android.provider.Settings.Secure.getString(
@@ -1141,6 +1181,7 @@ public final class BandLiveService extends Service {
             io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this, "DC_REQ invalid");
             return;
         }
+        ensureDeviceCenterListener(this);
         boolean send = deviceCenterAllowed();
         io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this,
                 "DC_REQ localOnly=" + request.get().localOnly() + " send=" + send);
@@ -1839,6 +1880,7 @@ public final class BandLiveService extends Service {
             // The guard is a short su spawn. Install it before keepAwake can occupy the su
             // executor for up to a minute of whitelist and appops commands.
             io.github.zhushao233.mibandoplusbridge.fly.service.RootFreezeGuard.start(this);
+            if (deviceCenterEnabled(this)) grantDeviceCenterListener(this);
             try {
                 new OwnershipController(this).keepAwake();
                 io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(this, "KEEP_AWAKE");
@@ -2144,6 +2186,7 @@ public final class BandLiveService extends Service {
                         replayHeld();
                         calls.connected();
                         logFeatures();
+                        if (deviceCenterEnabled(this)) ensureDeviceCenterListener(this);
                         io.github.zhushao233.mibandoplusbridge.fly.notify.BandNotificationListener.connectionChanged();
                         io.github.zhushao233.mibandoplusbridge.fly.notify.NativeMusic.requestRefresh(this);
                         int[] weatherEpoch = {0};
