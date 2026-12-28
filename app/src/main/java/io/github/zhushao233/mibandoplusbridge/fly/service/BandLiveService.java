@@ -58,6 +58,9 @@ public final class BandLiveService extends Service {
     private static volatile BandLiveService instance;
     /** Cancels a delayed root fallback after an explicit stop or removal. */
     private static final AtomicLong stopGeneration = new AtomicLong();
+    /** Persisted so providers, listeners and the root guard stay quiet while an external app uses the band. */
+    private static final String CONTROL_PREFS = "bridge-control";
+    private static final String EXTERNAL_PAUSE_KEY = "externalPaused";
     private static volatile long pendingManualSyncAtMs;
     private static volatile String pendingManualSyncRequestId = "";
     private static final Object DEVICE_LOG_LOCK = new Object();
@@ -462,7 +465,8 @@ public final class BandLiveService extends Service {
         boolean unlocked = context.getSystemService(android.os.UserManager.class).isUserUnlocked();
         boolean registered = unlocked && new BandStateRepository(context).isRegistered();
         boolean nativeReady = registered && new OwnershipController(context).nativeReady();
-        return mayWake(registered, nativeReady, unlocked, diagnosticPaused, BetaPolicy.expired());
+        return mayWake(registered, nativeReady, unlocked,
+                diagnosticPaused || pausedForExternalApp(context), BetaPolicy.expired());
     }
 
     static boolean mayWake(boolean registered, boolean nativeReady, boolean unlocked,
@@ -478,6 +482,7 @@ public final class BandLiveService extends Service {
     private static void admit(Context context) {
         if (BetaPolicy.expired()) throw new IllegalStateException("BETA_EXPIRED");
         if (diagnosticPaused) throw new IllegalStateException("DIAGNOSTIC_ACTIVE");
+        if (pausedForExternalApp(context)) throw new IllegalStateException("EXTERNAL_APP_ACTIVE");
         if (!context.getSystemService(android.os.UserManager.class).isUserUnlocked()) {
             throw new IllegalStateException("USER_LOCKED");
         }
@@ -526,6 +531,65 @@ public final class BandLiveService extends Service {
         context.stopService(new Intent(context, BandLiveService.class));
     }
 
+    /** True while the band has been handed to an external app such as AstroBox. */
+    public static boolean pausedForExternalApp(Context context) {
+        if (context == null) return false;
+        try {
+            return io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs
+                    .open(context, CONTROL_PREFS).getBoolean(EXTERNAL_PAUSE_KEY, false);
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    public static void clearExternalPause(Context context) {
+        if (context == null) return;
+        try {
+            io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs.open(context, CONTROL_PREFS)
+                    .edit().putBoolean(EXTERNAL_PAUSE_KEY, false).commit();
+        } catch (RuntimeException ignored) { }
+    }
+
+    /**
+     * Blocks every automatic wake path first, then drops the root guard and the live session and
+     * waits until the RFCOMM sockets finish closing so the next app can authenticate.
+     */
+    public static boolean pauseForExternalApp(Context context) throws InterruptedException {
+        if (context == null) return false;
+        boolean saved;
+        try {
+            saved = io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs.open(context, CONTROL_PREFS)
+                    .edit().putBoolean(EXTERNAL_PAUSE_KEY, true).commit();
+        } catch (RuntimeException locked) {
+            return false;
+        }
+        if (!saved) return false;
+        io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(context, "EXTERNAL_HANDOFF pause");
+        RootFreezeGuard.stop(context);
+        BandLiveService live = instance;
+        stop(context);
+        boolean released = live == null
+                || (live.destroyed.await(10, TimeUnit.SECONDS)
+                        && live.stopped.await(10, TimeUnit.SECONDS));
+        boolean socketClosed = SppDiagnosticClient.stopAllAndWait();
+        return released && socketClosed;
+    }
+
+    /** Returning to the bridge UI ends the handoff and reconnects when ownership still allows it. */
+    public static void resumeAfterExternalApp(Context context) {
+        if (context == null || !pausedForExternalApp(context)) return;
+        clearExternalPause(context);
+        io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(context, "EXTERNAL_HANDOFF resume");
+        try {
+            if (context.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
+                            == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    && new BandStateRepository(context).isRegistered()
+                    && new OwnershipController(context).nativeReady()) {
+                start(context);
+            }
+        } catch (RuntimeException unavailable) { }
+    }
+
     public static void pauseForDiagnostic(Context context) throws InterruptedException {
         diagnosticPaused = true;
         BandLiveService live = instance;
@@ -539,7 +603,9 @@ public final class BandLiveService extends Service {
 
     public static void resumeAfterDiagnostic(Context context) {
         diagnosticPaused = false;
-        if (new BandStateRepository(context).isRegistered() && new OwnershipController(context).nativeReady()) start(context);
+        if (!pausedForExternalApp(context)
+                && new BandStateRepository(context).isRegistered()
+                && new OwnershipController(context).nativeReady()) start(context);
     }
 
     /** Accepts a request without waiting for root checks, Bluetooth, or a Binder transaction. */
@@ -595,7 +661,7 @@ public final class BandLiveService extends Service {
     }
 
     private static String ownershipBlocker(Context context) {
-        if (diagnosticPaused) return "OPEN_CONFIG_REQUIRED";
+        if (diagnosticPaused || pausedForExternalApp(context)) return "OPEN_CONFIG_REQUIRED";
         if (!context.getSystemService(android.os.UserManager.class).isUserUnlocked()) return "OPEN_CONFIG_REQUIRED";
         if (!new BandStateRepository(context).isRegistered()) return "DEVICE_NOT_REGISTERED";
         var ownership = io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs.open(context, "ownership");
@@ -1939,7 +2005,7 @@ public final class BandLiveService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         boolean expired = BetaPolicy.expired();
-        boolean paused = diagnosticPaused;
+        boolean paused = diagnosticPaused || pausedForExternalApp(this);
         boolean unlocked = getSystemService(android.os.UserManager.class).isUserUnlocked();
         boolean registered = false;
         if (!expired && !paused && unlocked) {

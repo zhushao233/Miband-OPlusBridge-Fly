@@ -1135,6 +1135,11 @@ public final class MainActivity extends AppCompatActivity {
         debug.setSummary(Copy.SETTINGS_DEBUG_SUMMARY);
         debug.setIcon(rowIcon(R.drawable.ic_debug));
 
+        LinearLayout auxiliary = settingsPage.cardCompact();
+        MiuixBasicView auxiliaryRow = settingsPage.navRow(auxiliary, Copy.SETTINGS_AUXILIARY,
+                () -> startActivity(SecondaryActivity.intent(this, SecondaryActivity.PAGE_AUXILIARY)));
+        auxiliaryRow.setIcon(rowIcon(R.drawable.ic_auxiliary));
+
         settingsPage.heading(Copy.SETTINGS_HELP);
         LinearLayout about = settingsPage.cardCompact();
         MiuixBasicView guide = settingsPage.navRow(about, Copy.SETTINGS_GUIDE, this::openGuide);
@@ -2453,6 +2458,9 @@ public final class MainActivity extends AppCompatActivity {
             appliedFont = font;
             recreate();
             return;
+        }
+        if (BandLiveService.pausedForExternalApp(this)) {
+            BandLiveService.resumeAfterExternalApp(this);
         }
         if (screen != null) {
             screen.setContourGlowEnabled(UiStyle.contourGlow(this));

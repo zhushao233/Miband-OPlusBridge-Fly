@@ -34,6 +34,7 @@
         <package android:name="com.heytap.health" />
         <package android:name="com.coloros.alarmclock" />
         <package android:name="com.tencent.mobileqq" />
+        <package android:name="moe.astralsight.astrobox" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />

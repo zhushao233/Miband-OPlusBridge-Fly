@@ -89,6 +89,14 @@ public final class Copy {
     public static final String SETTINGS_BINDING_SUMMARY = "重新导入、设备选择与管理";
     public static final String SETTINGS_DEBUG = "调试与日志";
     public static final String SETTINGS_DEBUG_SUMMARY = "协议测试、诊断与发送日志";
+    public static final String SETTINGS_AUXILIARY = "辅助功能";
+    public static final String AUXILIARY_OPEN_ASTROBOX = "打开 AstroBox";
+    public static final String AUXILIARY_DISCONNECTING = "正在断开手环连接…";
+    public static final String AUXILIARY_OPENING = "桥接已断开，正在打开 AstroBox…";
+    public static final String AUXILIARY_RESUMING = "已回到桥接，正在恢复手环连接。";
+    public static final String AUXILIARY_ASTROBOX_MISSING = "安装 AstroBox 后可用";
+    public static final String AUXILIARY_DISCONNECT_INTERRUPTED = "断开连接中断，请稍后再试。";
+    public static final String AUXILIARY_OPEN_INTERRUPTED = "打开 AstroBox 中断，请稍后再试。";
     public static final String SETTINGS_HELP = "帮助与关于";
     public static final String SETTINGS_GUIDE = "使用手册";
     public static final String SETTINGS_GUIDE_SUMMARY = "查看在线 Wiki 文档";

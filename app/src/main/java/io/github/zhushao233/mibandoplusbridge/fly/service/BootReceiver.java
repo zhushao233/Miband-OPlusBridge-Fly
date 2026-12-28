@@ -16,6 +16,10 @@ public final class BootReceiver extends BroadcastReceiver {
         if (!Intent.ACTION_BOOT_COMPLETED.equals(action) && !Intent.ACTION_USER_UNLOCKED.equals(action)
                 && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) return;
         if (!context.getSystemService(UserManager.class).isUserUnlocked()) return;
+        // A reboot ends any external-app session; a package update keeps its handoff paused.
+        if (Intent.ACTION_BOOT_COMPLETED.equals(action) || Intent.ACTION_USER_UNLOCKED.equals(action)) {
+            BandLiveService.clearExternalPause(context);
+        }
         PendingResult pending = goAsync();
         Thread restore = new Thread(() -> {
             try {
@@ -23,7 +27,8 @@ public final class BootReceiver extends BroadcastReceiver {
                         io.github.zhushao233.mibandoplusbridge.fly.integration.DeviceCardProvider.URI, null);
                 OwnershipController owner = new OwnershipController(context);
                 BandStateRepository repository = new BandStateRepository(context);
-                if (repository.isRegistered() && owner.nativeReady()) {
+                if (repository.isRegistered() && owner.nativeReady()
+                        && !BandLiveService.pausedForExternalApp(context)) {
                     BandLiveService.startBlocking(context);
                 } else {
                     repository.markSessionClosed();

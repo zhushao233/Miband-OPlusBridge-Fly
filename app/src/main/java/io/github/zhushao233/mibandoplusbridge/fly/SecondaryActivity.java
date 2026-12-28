@@ -85,6 +85,7 @@ public final class SecondaryActivity extends AppCompatActivity {
     public static final String PAGE_DEVICE_CENTER = "deviceCenter";
     public static final String PAGE_BINDING = "binding";
     public static final String PAGE_DEBUG = "debug";
+    public static final String PAGE_AUXILIARY = "auxiliary";
 
     private static final int BLUETOOTH_PERMISSION = 1;
 
@@ -145,6 +146,8 @@ public final class SecondaryActivity extends AppCompatActivity {
     private TextView debugStatus;
     private boolean launchHostAfterOpen;
     private boolean profileAfterRestore;
+    private TextView auxiliaryStatus;
+    private boolean handingOff;
 
     public static Intent intent(Context context, String page) {
         return new Intent(context, SecondaryActivity.class).putExtra(EXTRA_PAGE, page);
@@ -166,9 +169,20 @@ public final class SecondaryActivity extends AppCompatActivity {
             case PAGE_DEVICE_CENTER -> buildDeviceCenterPage();
             case PAGE_BINDING -> buildBindingPage();
             case PAGE_DEBUG -> buildDebugPage();
+            case PAGE_AUXILIARY -> buildAuxiliaryPage();
             default -> buildAboutPage();
         }
         UiFont.applyAll(getWindow().getDecorView());
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (BandLiveService.pausedForExternalApp(this)) {
+            BandLiveService.resumeAfterExternalApp(this);
+            setAuxiliaryStatus(Copy.AUXILIARY_RESUMING);
+        } else if (auxiliaryStatus != null) {
+            setAuxiliaryStatus("");
+        }
     }
 
     private static String titleFor(String page) {
@@ -182,8 +196,68 @@ public final class SecondaryActivity extends AppCompatActivity {
             case PAGE_DEVICE_CENTER -> "融合设备中心";
             case PAGE_BINDING -> Copy.SETTINGS_BINDING;
             case PAGE_DEBUG -> Copy.SETTINGS_DEBUG;
+            case PAGE_AUXILIARY -> Copy.SETTINGS_AUXILIARY;
             default -> Copy.SETTINGS_ABOUT;
         };
+    }
+
+    // ---- auxiliary page ----
+
+    private void buildAuxiliaryPage() {
+        LinearLayout card = screen.card();
+        MiuixBasicView astrobox = screen.navRow(card, Copy.AUXILIARY_OPEN_ASTROBOX, this::openAstroBox);
+        auxiliaryStatus = screen.caption(card, "");
+        setAuxiliaryStatus("");
+    }
+
+    private void setAuxiliaryStatus(String text) {
+        if (auxiliaryStatus == null) return;
+        boolean visible = text != null && !text.isEmpty();
+        auxiliaryStatus.setText(visible ? text : "");
+        auxiliaryStatus.setVisibility(visible ? View.VISIBLE : View.GONE);
+    }
+
+    private void openAstroBox() {
+        if (worker.isShutdown() || handingOff) return;
+        Intent launch = getPackageManager().getLaunchIntentForPackage(HostIdentity.ASTROBOX_PACKAGE);
+        if (launch == null) {
+            Toast.makeText(this, Copy.AUXILIARY_ASTROBOX_MISSING, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        handingOff = true;
+        setAuxiliaryStatus(Copy.AUXILIARY_DISCONNECTING);
+        worker.execute(() -> {
+            boolean released;
+            try {
+                released = BandLiveService.pauseForExternalApp(this);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                released = false;
+            } catch (RuntimeException unavailable) {
+                released = false;
+            }
+            boolean ready = released;
+            main.post(() -> {
+                handingOff = false;
+                if (isFinishing() || isDestroyed()) {
+                    if (ready) BandLiveService.resumeAfterExternalApp(getApplicationContext());
+                    return;
+                }
+                if (!ready) {
+                    setAuxiliaryStatus(Copy.AUXILIARY_DISCONNECT_INTERRUPTED);
+                    Toast.makeText(this, Copy.AUXILIARY_DISCONNECT_INTERRUPTED, Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                setAuxiliaryStatus(Copy.AUXILIARY_OPENING);
+                try {
+                    startActivity(launch);
+                } catch (RuntimeException unavailable) {
+                    BandLiveService.resumeAfterExternalApp(this);
+                    setAuxiliaryStatus(Copy.AUXILIARY_OPEN_INTERRUPTED);
+                    Toast.makeText(this, Copy.AUXILIARY_OPEN_INTERRUPTED, Toast.LENGTH_SHORT).show();
+                }
+            });
+        });
     }
 
     // ---- permissions page ----

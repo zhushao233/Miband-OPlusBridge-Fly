@@ -17,6 +17,7 @@ public final class HostIdentity {
     public static final String MI_PACKAGE = "com.mi.health";
     public static final String HEALTH_PACKAGE = "com.heytap.health";
     public static final String DEVICES_PACKAGE = "com.heytap.mydevices";
+    public static final String ASTROBOX_PACKAGE = "moe.astralsight.astrobox";
 
     static final long UID_CACHE_TTL_MS = 60_000L;
     static final int UID_CACHE_MAX_ENTRIES = 64;

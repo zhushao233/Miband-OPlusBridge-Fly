@@ -297,6 +297,9 @@ public final class BandDetailsActivity extends AppCompatActivity {
     @Override protected void onResume() {
         super.onResume();
         if (connection == null) return;
+        if (BandLiveService.pausedForExternalApp(this)) {
+            BandLiveService.resumeAfterExternalApp(this);
+        }
         refresh();
         reader.execute(() -> {
             io.github.zhushao233.mibandoplusbridge.fly.data.BandStateRepository.refreshStoredSteps(this);
