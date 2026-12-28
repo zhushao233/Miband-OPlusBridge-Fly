@@ -1603,12 +1603,22 @@ public final class SecondaryActivity extends AppCompatActivity {
             return;
         }
         screen.caption(bonded, "选择已配对设备");
-        List<BluetoothDevice> listed = sortedBonded(devices);
+        String boundAddress = "";
+        String boundModel = "";
+        try {
+            org.json.JSONObject binding = new BindingStore(this).read();
+            if (binding != null) {
+                boundAddress = binding.optString("address", "");
+                boundModel = binding.optString("model", "");
+            }
+        } catch (Exception ignored) { }
+        List<BluetoothDevice> listed = sortedBonded(devices, boundAddress, boundModel);
         preferXiaomiBand(listed);
         for (BluetoothDevice device : listed) {
             String mac = device.getAddress() == null ? ""
                     : device.getAddress().toUpperCase(Locale.ROOT);
-            String name = BandCatalog.displayName(null, device.getName());
+            String name = BandCatalog.bondedDisplayName(
+                    boundAddress, boundModel, mac, device.getName());
             boolean chosen = !mac.isBlank() && mac.equals(selectedAddress);
             BridgeScreen.ActionRow choice = screen.outlined(bonded,
                     (chosen ? "✓ " : "") + name, () -> {
@@ -1619,11 +1629,13 @@ public final class SecondaryActivity extends AppCompatActivity {
         }
     }
 
-    private static List<BluetoothDevice> sortedBonded(java.util.Set<BluetoothDevice> devices) {
+    private static List<BluetoothDevice> sortedBonded(java.util.Set<BluetoothDevice> devices,
+                                                      String boundAddress, String boundModel) {
         ArrayList<BluetoothDevice> listed = new ArrayList<>(devices);
         listed.sort(Comparator.comparing(
                         (BluetoothDevice device) -> !BandCatalog.looksLikeBand(device.getName()))
-                .thenComparing(device -> BandCatalog.displayName(null, device.getName()),
+                .thenComparing(device -> BandCatalog.bondedDisplayName(
+                                boundAddress, boundModel, device.getAddress(), device.getName()),
                         String.CASE_INSENSITIVE_ORDER));
         return listed;
     }

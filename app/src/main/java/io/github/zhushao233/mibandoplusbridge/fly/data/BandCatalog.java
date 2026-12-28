@@ -34,6 +34,14 @@ public final class BandCatalog {
         return leftover != null ? leftover : "小米手环";
     }
 
+    /** Uses the bound model for its Bluetooth address so generic bond names keep NFC/Pro variants. */
+    public static String bondedDisplayName(String boundAddress, String boundModel,
+                                           String address, String rawName) {
+        boolean bound = boundAddress != null && !boundAddress.isBlank()
+                && address != null && boundAddress.trim().equalsIgnoreCase(address.trim());
+        return displayName(bound ? boundModel : null, rawName);
+    }
+
     /** Longest prefix wins. The last column is the device-space card: band or watch. */
     private static final String[][] MODELS = {
             {"lchz.watch.m67ys", "小米手环8 Pro 原神定制版", "band"},

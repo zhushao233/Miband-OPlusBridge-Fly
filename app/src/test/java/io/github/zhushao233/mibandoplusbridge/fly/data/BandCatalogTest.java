@@ -67,4 +67,15 @@ public final class BandCatalogTest {
         assertEquals("小米手环", BandCatalog.displayName(null, null));
         assertEquals("小米手环", BandCatalog.displayName("", "   "));
     }
+
+    @Test public void bondedDeviceUsesBoundModelForDetailedName() {
+        assertEquals("小米手环9 NFC", BandCatalog.bondedDisplayName(
+                "04:34:C3:1C:7B:6E", "miwear.watch.n66nfc",
+                "04:34:c3:1c:7b:6e", "Xiaomi Smart Band 9 7B6E"));
+        assertEquals("小米手环9", BandCatalog.bondedDisplayName(
+                "04:34:C3:1C:7B:6E", "miwear.watch.n66nfc",
+                "AA:BB:CC:DD:EE:FF", "Xiaomi Smart Band 9 7B6E"));
+        assertEquals("小米手环10 Pro", BandCatalog.bondedDisplayName(
+                "", "", "AA:BB:CC:DD:EE:FF", "Xiaomi Smart Band 10 Pro 9C00"));
+    }
 }
