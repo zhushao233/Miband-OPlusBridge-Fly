@@ -12,6 +12,8 @@ LSP仓库: https://github.com/Xposed-Modules-Repo/io.github.zhushao233.mibandopl
 在设备空间里管理手环、查看连接与电量，并把步数、心率、静息心率、步行平均心率、睡眠写入 OPPO 健康。
 手机通知和来电转到手环，当前播放走 OPPO 健康自己的音乐控制。支持小米手环 8 及之后的型号。
 
+手环上开启「仅锁屏时通知」后，手机亮屏使用时的通知会留在手机上，与 OPPO 健康的亮屏推送开关同时生效。
+
 
 完整兼容范围与验证状态见 [设备支持列表](DEVICE_SUPPORT.md)。
 

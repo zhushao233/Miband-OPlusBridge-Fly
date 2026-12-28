@@ -101,6 +101,13 @@ public final class HostNotifyProvider extends ContentProvider {
                     return unchanged;
                 }
             }
+            if (!call && !removed && io.github.zhushao233.mibandoplusbridge.fly.notify.BandLockedOnly.blocks(getContext())) {
+                io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(getContext(),
+                        "NOTIFY_SKIP reason=band-locked-only pkg=" + pkg);
+                Bundle kept = new Bundle();
+                kept.putString("status", "BAND_LOCKED_ONLY");
+                return kept;
+            }
             int previous = callDecision == null ? 0 : callDecision.previous();
             Instant when = Instant.ofEpochMilli(Math.max(1, extras.getLong("when", System.currentTimeMillis())));
             String app = blankTo(extras.getString("app"), "");
