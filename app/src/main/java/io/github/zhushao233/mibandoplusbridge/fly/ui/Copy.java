@@ -89,6 +89,8 @@ public final class Copy {
     public static final String SETTINGS_BINDING_SUMMARY = "重新导入、设备选择与管理";
     public static final String SETTINGS_DEBUG = "调试与日志";
     public static final String SETTINGS_DEBUG_SUMMARY = "协议测试、诊断与发送日志";
+    public static final String SETTINGS_STORAGE = "存储与缓存";
+    public static final String SETTINGS_STORAGE_SUMMARY = "查看占用，清理临时缓存与旧健康归档";
     public static final String SETTINGS_AUXILIARY = "辅助功能";
     public static final String AUXILIARY_OPEN_ASTROBOX = "打开 AstroBox";
     public static final String AUXILIARY_DISCONNECTING = "正在断开手环连接…";

@@ -287,6 +287,8 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
     }
 
     public record EnqueueResult(int revision, boolean added) {}
+    public record ArchiveCleanup(int measurements, int revisions, long bytesBefore,
+            long bytesAfter, boolean compacted) {}
     public record ArchivedFile(String fileHash, String deviceId, String firmware, long capturedAtMs,
             String accountHash, int nextRecordIndex, String parseStatus, int recordCount) {}
 
@@ -889,6 +891,76 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
             cursor.moveToFirst();
             return cursor.getInt(0);
         }
+    }
+
+    /**
+     * Frees old local history while preserving the recent window, the deduplication ledger for
+     * kept rows, and every record still waiting in either outbox. The raw archives are separate;
+     * they keep their replay cursors and are pruned by their own size bound.
+     */
+    public ArchiveCleanup clearArchiveBefore(long cutoffMs) {
+        if (cutoffMs <= 0) throw new IllegalArgumentException("INVALID_ARCHIVE_CUTOFF");
+        int measurements;
+        int revisions;
+        long[] before;
+        long[] after;
+        boolean compacted = true;
+        boolean checkpointed = true;
+        synchronized (WRITE_LOCK) {
+            SQLiteDatabase db = getWritableDatabase();
+            before = databasePages(db);
+            db.beginTransaction();
+            try {
+                measurements = db.delete("measurements",
+                        "end_ms<? AND NOT EXISTS (SELECT 1 FROM records WHERE "
+                                + "records.account_hash=measurements.account_hash "
+                                + "AND records.record_id=measurements.record_id) "
+                                + "AND NOT EXISTS (SELECT 1 FROM ecg_outbox WHERE "
+                                + "ecg_outbox.account_hash=measurements.account_hash "
+                                + "AND ecg_outbox.record_id=measurements.record_id)",
+                        new String[]{Long.toString(cutoffMs)});
+                revisions = db.delete("revisions",
+                        "NOT EXISTS (SELECT 1 FROM measurements WHERE "
+                                + "measurements.account_hash=revisions.account_hash "
+                                + "AND measurements.record_id=revisions.record_id) "
+                                + "AND NOT EXISTS (SELECT 1 FROM records WHERE "
+                                + "records.account_hash=revisions.account_hash "
+                                + "AND records.record_id=revisions.record_id) "
+                                + "AND NOT EXISTS (SELECT 1 FROM ecg_outbox WHERE "
+                                + "ecg_outbox.account_hash=revisions.account_hash "
+                                + "AND ecg_outbox.record_id=revisions.record_id)", null);
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
+            if (measurements > 0 || revisions > 0) {
+                try {
+                    db.execSQL("VACUUM");
+                } catch (RuntimeException unavailable) {
+                    compacted = false;
+                    SessionLog.line(context, "health archive compact skipped "
+                            + unavailable.getClass().getSimpleName());
+                }
+            }
+            // VACUUM can leave the rewritten pages in the WAL until the last process connection
+            // closes. The live service and providers keep connections open, so ask SQLite to move
+            // them into the main file and truncate the log now.
+            try (Cursor checkpoint = db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null)) {
+                if (checkpoint.moveToFirst() && checkpoint.getInt(0) != 0) checkpointed = false;
+            } catch (RuntimeException unavailable) {
+                checkpointed = false;
+                SessionLog.line(context, "health archive checkpoint skipped "
+                        + unavailable.getClass().getSimpleName());
+            }
+            after = databasePages(db);
+        }
+        long bytesBefore = databaseBytes(before[0], before[1], before[2]);
+        long bytesAfter = databaseBytes(after[0], after[1], after[2]);
+        SessionLog.line(context, "health archive cleared measurements=" + measurements
+                + " revisions=" + revisions + " bytes=" + bytesBefore + "->" + bytesAfter
+                + " compacted=" + compacted + " checkpointed=" + checkpointed);
+        return new ArchiveCleanup(measurements, revisions, bytesBefore, bytesAfter,
+                compacted && checkpointed);
     }
 
     static void requireHash(String hash) {

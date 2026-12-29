@@ -41,10 +41,12 @@ import com.hchen.himiuix.MiuixBasicView;
 import com.itos.coui.host.CouiConfirmDialog;
 import com.itos.coui.host.CouiInputDialog;
 import com.itos.coui.host.CouiMenuRowView;
+import io.github.zhushao233.mibandoplusbridge.fly.data.AppStorage;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BandCatalog;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BandStateRepository;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BetaPolicy;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BindingStore;
+import io.github.zhushao233.mibandoplusbridge.fly.data.HealthRecordStore;
 import io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs;
 import io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog;
 import io.github.zhushao233.mibandoplusbridge.fly.data.UpdatePreferences;
@@ -86,6 +88,7 @@ public final class SecondaryActivity extends AppCompatActivity {
     public static final String PAGE_DEVICE_CENTER = "deviceCenter";
     public static final String PAGE_BINDING = "binding";
     public static final String PAGE_DEBUG = "debug";
+    public static final String PAGE_STORAGE = "storage";
     public static final String PAGE_AUXILIARY = "auxiliary";
 
     private static final int BLUETOOTH_PERMISSION = 1;
@@ -151,6 +154,11 @@ public final class SecondaryActivity extends AppCompatActivity {
     private TextView auxiliaryStatus;
     private boolean handingOff;
 
+    private TextView storageSummary;
+    private TextView storageDetail;
+    private TextView storageStatus;
+    private boolean storageBusy;
+
     public static Intent intent(Context context, String page) {
         return new Intent(context, SecondaryActivity.class).putExtra(EXTRA_PAGE, page);
     }
@@ -171,6 +179,7 @@ public final class SecondaryActivity extends AppCompatActivity {
             case PAGE_DEVICE_CENTER -> buildDeviceCenterPage();
             case PAGE_BINDING -> buildBindingPage();
             case PAGE_DEBUG -> buildDebugPage();
+            case PAGE_STORAGE -> buildStoragePage();
             case PAGE_AUXILIARY -> buildAuxiliaryPage();
             default -> buildAboutPage();
         }
@@ -198,6 +207,7 @@ public final class SecondaryActivity extends AppCompatActivity {
             case PAGE_DEVICE_CENTER -> "融合设备中心";
             case PAGE_BINDING -> Copy.SETTINGS_BINDING;
             case PAGE_DEBUG -> Copy.SETTINGS_DEBUG;
+            case PAGE_STORAGE -> Copy.SETTINGS_STORAGE;
             case PAGE_AUXILIARY -> Copy.SETTINGS_AUXILIARY;
             default -> Copy.SETTINGS_ABOUT;
         };
@@ -217,6 +227,191 @@ public final class SecondaryActivity extends AppCompatActivity {
         boolean visible = text != null && !text.isEmpty();
         auxiliaryStatus.setText(visible ? text : "");
         auxiliaryStatus.setVisibility(visible ? View.VISIBLE : View.GONE);
+    }
+
+    // ---- storage and cache page ----
+
+    private void buildStoragePage() {
+        screen.heading("存储占用");
+        LinearLayout summary = screen.card();
+        storageSummary = screen.bodyText(summary, "正在统计模块数据…");
+        storageDetail = screen.caption(summary, "");
+        storageStatus = screen.caption(summary, "");
+        storageStatus.setVisibility(View.GONE);
+
+        screen.heading("临时缓存");
+        LinearLayout cache = screen.card();
+        screen.bodyText(cache, "可随时删除并重新生成，包括调试日志包、图片缓存和临时文件。"
+                + "绑定、设置、原始日志和健康记录会完整保留。");
+        screen.outlined(cache, "清理临时缓存", this::confirmClearTemporary);
+
+        screen.heading("健康归档");
+        LinearLayout archive = screen.card();
+        screen.bodyText(archive, "本机保存的测量记录会用于健康回放、睡眠页面和 Health Connect 补录。"
+                + "清理后旧记录会从本机删除，后续需要时由手环或 OPPO 健康重新提供；"
+                + "已经写入 OPPO 健康的记录会继续保留。");
+        for (int keepDays : AppStorage.ARCHIVE_KEEP_DAYS) {
+            screen.outlined(archive, "保留最近 " + keepDays + " 天，清理更早归档",
+                    () -> confirmClearArchive(keepDays));
+        }
+        screen.caption(archive, "待同步到 OPPO 健康的记录会自动保留；清理完成后会压缩数据库。");
+        refreshStorageUsage();
+    }
+
+    private void refreshStorageUsage() {
+        if (storageSummary == null) return;
+        storageSummary.setText("正在统计模块数据…");
+        storageDetail.setText("");
+        Context app = getApplicationContext();
+        worker.execute(() -> {
+            AppStorage.Usage usage = null;
+            try {
+                usage = AppStorage.measure(app);
+            } catch (RuntimeException unavailable) {
+                usage = null;
+            }
+            AppStorage.Usage value = usage;
+            main.post(() -> {
+                if (isDestroyed() || storageSummary == null) return;
+                if (value == null) {
+                    storageSummary.setText("存储占用统计稍后再试");
+                    storageDetail.setText("存储信息读取中断，请稍后再试。");
+                    return;
+                }
+                showStorageUsage(value);
+            });
+        });
+    }
+
+    private void showStorageUsage(AppStorage.Usage usage) {
+        storageSummary.setText("模块数据约 " + AppStorage.formatBytes(usage.totalBytes()));
+        storageDetail.setText("健康数据库 " + AppStorage.formatBytes(usage.databaseBytes())
+                + " · 原始文件 " + AppStorage.formatBytes(usage.rawArchiveBytes())
+                + "（" + usage.rawFiles() + " 份） · 临时缓存 "
+                + AppStorage.formatBytes(usage.tempCacheBytes()) + " · 其他数据 "
+                + AppStorage.formatBytes(usage.otherBytes()));
+    }
+
+    private void setStorageStatus(String text) {
+        if (storageStatus == null) return;
+        boolean visible = text != null && !text.isEmpty();
+        storageStatus.setText(visible ? text : "");
+        storageStatus.setVisibility(visible ? View.VISIBLE : View.GONE);
+    }
+
+    private void confirmClearTemporary() {
+        if (storageBusy) return;
+        CouiConfirmDialog.show(this,
+                "清理临时缓存？",
+                "将删除调试日志包、图片缓存和临时文件；绑定、设置、原始日志和健康记录会完整保留。",
+                Copy.ACTION_CANCEL,
+                "清理",
+                color(R.color.error),
+                UiStyle.contourGlow(this),
+                null,
+                this::clearTemporary);
+    }
+
+    private void clearTemporary() {
+        if (storageBusy) return;
+        storageBusy = true;
+        setStorageStatus("正在清理临时缓存…");
+        Context app = getApplicationContext();
+        worker.execute(() -> {
+            long removed = 0;
+            AppStorage.Usage after = null;
+            String failure = null;
+            try {
+                removed = AppStorage.clearTemporary(app);
+                after = AppStorage.measure(app);
+            } catch (RuntimeException unavailable) {
+                failure = unavailable.getClass().getSimpleName();
+            }
+            long cleared = removed;
+            AppStorage.Usage usage = after;
+            String error = failure;
+            main.post(() -> {
+                storageBusy = false;
+                if (isDestroyed() || storageSummary == null) return;
+                if (usage != null) showStorageUsage(usage);
+                String message;
+                if (error != null) {
+                    message = "临时缓存清理中断，请稍后再试。";
+                } else if (cleared <= 0) {
+                    message = "临时缓存已经是空的。";
+                } else {
+                    message = "已清理临时缓存 " + AppStorage.formatBytes(cleared) + "。";
+                }
+                setStorageStatus(message);
+                Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+            });
+        });
+    }
+
+    private void confirmClearArchive(int keepDays) {
+        if (storageBusy) return;
+        CouiConfirmDialog.show(this,
+                "保留最近 " + keepDays + " 天？",
+                "将删除本机健康归档中 " + keepDays + " 天前的测量记录，并压缩数据库。\n\n"
+                        + "待同步到 OPPO 健康的记录会自动保留；已经写入 OPPO 健康的数据会继续保留。"
+                        + "清理后旧记录会从本机删除，后续需要时由手环或 OPPO 健康重新提供。",
+                Copy.ACTION_CANCEL,
+                "清理",
+                color(R.color.error),
+                UiStyle.contourGlow(this),
+                null,
+                () -> clearArchive(keepDays),
+                5_000L);
+    }
+
+    private void clearArchive(int keepDays) {
+        if (storageBusy) return;
+        storageBusy = true;
+        setStorageStatus("正在清理旧健康归档…");
+        long cutoff = AppStorage.archiveCutoff(System.currentTimeMillis(), keepDays);
+        Context app = getApplicationContext();
+        worker.execute(() -> {
+            AppStorage.Usage before = null;
+            HealthRecordStore.ArchiveCleanup cleanup = null;
+            AppStorage.Usage after = null;
+            String failure = null;
+            try {
+                before = AppStorage.measure(app);
+                try (HealthRecordStore store = new HealthRecordStore(app)) {
+                    cleanup = store.clearArchiveBefore(cutoff);
+                }
+                after = AppStorage.measure(app);
+            } catch (RuntimeException unavailable) {
+                failure = unavailable.getClass().getSimpleName();
+            }
+            HealthRecordStore.ArchiveCleanup result = cleanup;
+            AppStorage.Usage previous = before;
+            AppStorage.Usage usage = after;
+            String error = failure;
+            main.post(() -> {
+                storageBusy = false;
+                if (isDestroyed() || storageSummary == null) return;
+                if (usage != null) showStorageUsage(usage);
+                String message;
+                if (error != null) {
+                    message = "旧健康归档清理中断，请稍后再试。";
+                } else if (result == null) {
+                    message = "本机健康归档已符合当前保留设置。";
+                } else if (result.measurements() == 0) {
+                    message = result.compacted() ? "本机健康归档已保留在最近 " + keepDays + " 天内。"
+                            : "本机健康归档已保留在最近 " + keepDays + " 天内；数据库空间回收稍后再试一次。";
+                } else if (!result.compacted()) {
+                    message = "已清理 " + result.measurements() + " 条旧记录，数据库空间回收稍后再试一次。";
+                } else {
+                    long released = previous == null || usage == null ? 0
+                            : Math.max(0, previous.totalBytes() - usage.totalBytes());
+                    message = "已清理 " + result.measurements() + " 条旧记录，释放 "
+                            + AppStorage.formatBytes(released) + "。";
+                }
+                setStorageStatus(message);
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+            });
+        });
     }
 
     private void openAstroBox() {

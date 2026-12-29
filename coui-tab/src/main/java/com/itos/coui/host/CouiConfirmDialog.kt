@@ -10,6 +10,7 @@ import android.view.ViewTreeObserver
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +31,7 @@ import com.itos.coui.dialog.CouiDialogPlacement
 import com.itos.coui.dialog.Dialog
 import com.itos.coui.effect.LocalCouiContourGlowEnabled
 import com.itos.coui.theme.CouiTheme
+import kotlinx.coroutines.delay
 
 /**
  * Java-friendly host for the unmodified COUI centered confirmation dialog.
@@ -49,6 +51,7 @@ class CouiConfirmDialog private constructor(
     private val onDismiss: Runnable?,
     private val onConfirm: Runnable?,
     private val onNeutral: Runnable?,
+    private val confirmDelayMillis: Long = 0L,
 ) {
     private val composeView = ComposeView(activity)
     private val backdropNode = RenderNode("coui-confirm-dialog-backdrop")
@@ -99,6 +102,21 @@ class CouiConfirmDialog private constructor(
                     null
                 }
             }
+            var confirmSeconds by remember {
+                mutableStateOf(if (confirmDelayMillis > 0L) (confirmDelayMillis + 999L) / 1000L else 0L)
+            }
+            LaunchedEffect(confirmDelayMillis) {
+                if (confirmDelayMillis <= 0L) return@LaunchedEffect
+                val deadline = SystemClock.uptimeMillis() + confirmDelayMillis
+                while (true) {
+                    val left = deadline - SystemClock.uptimeMillis()
+                    val next = if (left > 0L) (left + 999L) / 1000L else 0L
+                    if (confirmSeconds != next) confirmSeconds = next
+                    if (next == 0L) break
+                    delay(minOf(200L, left))
+                }
+            }
+            val confirmReady = confirmSeconds == 0L
             CompositionLocalProvider(
                 LocalCouiContourGlowEnabled provides contourGlowEnabled,
             ) {
@@ -129,8 +147,9 @@ class CouiConfirmDialog private constructor(
                                 )
                             },
                             confirmAction = CouiDialogAction(
-                                text = confirmText,
+                                text = if (confirmReady) confirmText else "$confirmText（${confirmSeconds} 秒）",
                                 onClick = { finish(Outcome.CONFIRM) },
+                                enabled = confirmReady,
                                 style = CouiDialogActionStyle.Primary,
                                 colors = CouiDialogDefaults.primaryActionColors(Color(accentColor)),
                             ),
@@ -244,6 +263,37 @@ class CouiConfirmDialog private constructor(
                 onDismiss = onDismiss,
                 onConfirm = onConfirm,
                 onNeutral = onNeutral,
+                confirmDelayMillis = 0L,
+            ).show()
+        }
+
+        /** Centered confirmation whose primary action unlocks after the delay has elapsed. */
+        @JvmStatic
+        fun show(
+            activity: Activity,
+            title: String,
+            message: String,
+            dismissText: String?,
+            confirmText: String,
+            accentColor: Int,
+            contourGlowEnabled: Boolean,
+            onDismiss: Runnable?,
+            onConfirm: Runnable?,
+            confirmDelayMillis: Long,
+        ) {
+            CouiConfirmDialog(
+                activity = activity,
+                title = title,
+                message = message,
+                dismissText = dismissText,
+                confirmText = confirmText,
+                neutralText = null,
+                accentColor = accentColor,
+                contourGlowEnabled = contourGlowEnabled,
+                onDismiss = onDismiss,
+                onConfirm = onConfirm,
+                onNeutral = null,
+                confirmDelayMillis = confirmDelayMillis.coerceAtLeast(0L),
             ).show()
         }
     }
