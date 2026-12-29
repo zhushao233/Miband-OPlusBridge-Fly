@@ -1162,7 +1162,11 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
         }
     }
 
-    /** Rejected archive files owned by the confirmed account and one physical device, oldest first. */
+    /**
+     * Rejected archive files owned by the confirmed account and one physical device that may hold
+     * an ECG record. Other rejected types, such as sport files, never need to be read by the ECG
+     * importer. Oldest first.
+     */
     List<String> unparsedArchiveHashes(String deviceId) {
         if (deviceId == null || deviceId.isBlank() || deviceId.length() > 128) {
             throw new IllegalArgumentException("INVALID_ARCHIVE_DEVICE");
@@ -1171,6 +1175,8 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
         List<String> hashes = new ArrayList<>();
         try (Cursor rows = getReadableDatabase().rawQuery("SELECT file_hash FROM files "
                 + "WHERE account_hash=? AND device_id=? AND parse_status!='PARSED' "
+                + "AND (parse_status LIKE 'UNSUPPORTED_HISTORY_DT11_%' "
+                + "OR parse_status='UNSUPPORTED_HISTORY_ENCODING') "
                 + "ORDER BY captured_at_ms, file_hash", new String[]{account, deviceId})) {
             while (rows.moveToNext()) hashes.add(rows.getString(0));
         }
