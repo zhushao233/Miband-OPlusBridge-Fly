@@ -1143,6 +1143,10 @@ public final class MainActivity extends AppCompatActivity {
                 () -> startActivity(SecondaryActivity.intent(this, SecondaryActivity.PAGE_DEBUG)));
         debug.setSummary(Copy.SETTINGS_DEBUG_SUMMARY);
         debug.setIcon(rowIcon(R.drawable.ic_debug));
+        MiuixBasicView storage = settingsPage.navRow(advanced, Copy.SETTINGS_STORAGE,
+                () -> startActivity(SecondaryActivity.intent(this, SecondaryActivity.PAGE_STORAGE)));
+        storage.setSummary(Copy.SETTINGS_STORAGE_SUMMARY);
+        storage.setIcon(rowIcon(R.drawable.ic_storage));
 
         LinearLayout auxiliary = settingsPage.cardCompact();
         MiuixBasicView auxiliaryRow = settingsPage.navRow(auxiliary, Copy.SETTINGS_AUXILIARY,
