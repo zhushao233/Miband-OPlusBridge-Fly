@@ -2,8 +2,6 @@
 package io.github.zhushao233.mibandoplusbridge.fly.service;
 
 import android.content.Context;
-import android.os.Handler;
-import android.os.Looper;
 import io.github.zhushao233.mibandoplusbridge.fly.data.BandEcgImporter;
 import io.github.zhushao233.mibandoplusbridge.fly.data.LocalPrefs;
 import io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog;
@@ -14,15 +12,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Queues ECG files the band pushed into its archive for the OPPO Health importer. */
 public final class WatchEcgSync {
     private static final String PREFS = "band-ecg";
-    private static final String KEY_ENABLED = "enabled";
     private static final String KEY_LAST_ATTEMPT = "lastAttemptMs";
-    private static final String KEY_LAST_SUCCESS = "lastSuccessMs";
-    private static final String KEY_LAST_COUNT = "lastCount";
     private static final String KEY_LAST_ERROR = "lastError";
     private static final long AUTO_SYNC_INTERVAL_MS = 30L * 60L * 1000L;
     private static final AtomicBoolean RUNNING = new AtomicBoolean();
     private static final AtomicBoolean RERUN = new AtomicBoolean();
-    private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(task -> {
         Thread thread = new Thread(task, "WatchEcgSync");
         thread.setDaemon(true);
@@ -31,103 +25,59 @@ public final class WatchEcgSync {
 
     private WatchEcgSync() { }
 
-    public record Result(boolean ok, int records, String code) {
-        public static Result success(int records) {
+    private record Result(boolean ok, int records, String code) {
+        static Result success(int records) {
             return new Result(true, records, "");
         }
 
-        public static Result interrupted(String code) {
+        static Result interrupted(String code) {
             return new Result(false, 0, code == null ? "BAND_ECG_READ_INTERRUPTED" : code);
         }
     }
 
-    @FunctionalInterface
-    public interface Callback {
-        void finished(Result result);
-    }
-
-    public static boolean enabled(Context context) {
-        return prefs(app(context)).getBoolean(KEY_ENABLED, true);
-    }
-
-    public static boolean setEnabled(Context context, boolean enabled) {
-        return prefs(app(context)).edit().putBoolean(KEY_ENABLED, enabled).commit();
-    }
-
-    public static boolean running() {
-        return RUNNING.get();
-    }
-
-    public static long lastSuccessMs(Context context) {
-        return prefs(app(context)).getLong(KEY_LAST_SUCCESS, 0);
-    }
-
-    public static int lastCount(Context context) {
-        return prefs(app(context)).getInt(KEY_LAST_COUNT, 0);
-    }
-
-    public static String lastError(Context context) {
-        return prefs(app(context)).getString(KEY_LAST_ERROR, "");
-    }
-
+    /** Mirrors the other automatic health imports: no user-facing toggle, throttled scans. */
     public static void requestIfDue(Context context) {
-        requestIfDue(context, null);
-    }
-
-    public static void requestIfDue(Context context, Callback callback) {
         Context target = app(context);
-        if (!enabled(target) || RUNNING.get()) return;
+        if (RUNNING.get()) return;
         String lastError = prefs(target).getString(KEY_LAST_ERROR, "");
         boolean setupBlocked = "BAND_ECG_NO_ACCOUNT".equals(lastError)
                 || "BAND_ECG_NO_BINDING".equals(lastError);
         if (!setupBlocked && System.currentTimeMillis()
                 - prefs(target).getLong(KEY_LAST_ATTEMPT, 0) < AUTO_SYNC_INTERVAL_MS) return;
-        request(target, false, callback);
+        request(target);
     }
 
     /** Called after the protocol service archives a daily-type 11 file from the band. */
     public static void onFileReceived(Context context) {
         Context target = app(context);
-        if (!enabled(target)) return;
         if (RUNNING.get()) {
             RERUN.set(true);
             return;
         }
-        request(target, false, null);
+        request(target);
     }
 
-    public static void request(Context context, boolean userInitiated, Callback callback) {
-        Context target = app(context);
-        if (!enabled(target)) {
-            finish(callback, Result.interrupted("BAND_ECG_DISABLED"));
-            return;
-        }
+    private static void request(Context target) {
         if (!RUNNING.compareAndSet(false, true)) {
-            if (userInitiated) {
-                finish(callback, Result.interrupted("BAND_ECG_BUSY"));
-            } else {
-                RERUN.set(true);
-            }
+            RERUN.set(true);
             return;
         }
         final long attemptAt = System.currentTimeMillis();
         prefs(target).edit().putLong(KEY_LAST_ATTEMPT, attemptAt).apply();
         try {
-            WORKER.execute(() -> runOnce(target, attemptAt, callback));
+            WORKER.execute(() -> runOnce(target, attemptAt));
         } catch (RuntimeException rejected) {
             RUNNING.set(false);
-            finish(callback, Result.interrupted("BAND_ECG_READ_INTERRUPTED"));
         }
     }
 
-    private static void runOnce(Context context, long attemptAt, Callback callback) {
+    private static void runOnce(Context context, long attemptAt) {
         Result result = importOnce(context);
         try {
             LocalPrefs.Editor state = prefs(context).edit()
-                    .putLong(KEY_LAST_ATTEMPT, attemptAt)
-                    .putInt(KEY_LAST_COUNT, result.records());
+                    .putLong(KEY_LAST_ATTEMPT, attemptAt);
             if (result.ok()) {
-                state.putLong(KEY_LAST_SUCCESS, System.currentTimeMillis()).remove(KEY_LAST_ERROR);
+                state.remove(KEY_LAST_ERROR);
                 SessionLog.line(context, "band ecg queued=" + result.records());
             } else {
                 state.putString(KEY_LAST_ERROR, result.code());
@@ -137,8 +87,7 @@ public final class WatchEcgSync {
         } finally {
             RUNNING.set(false);
         }
-        finish(callback, result);
-        if (RERUN.getAndSet(false) && enabled(context)) request(context, false, null);
+        if (RERUN.getAndSet(false)) request(app(context));
     }
 
     private static Result importOnce(Context context) {
@@ -149,11 +98,6 @@ public final class WatchEcgSync {
         } catch (Throwable failure) {
             return Result.interrupted("BAND_ECG_READ_INTERRUPTED");
         }
-    }
-
-    private static void finish(Callback callback, Result result) {
-        if (callback == null) return;
-        MAIN.post(() -> callback.finished(result));
     }
 
     private static Context app(Context context) {
