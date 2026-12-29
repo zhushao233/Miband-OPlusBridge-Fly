@@ -26,6 +26,7 @@ public final class HealthQueueProvider extends ContentProvider {
     public static final String AUTHORITY = "io.github.zhushao233.mibandoplusbridge.fly.health";
     public static final Uri URI = Uri.parse("content://" + AUTHORITY + "/pending");
     public static final Uri RECORDS_URI = Uri.parse("content://" + AUTHORITY + "/records");
+    public static final Uri ECG_URI = Uri.parse("content://" + AUTHORITY + "/ecg-pending");
     public static final Uri STEP_AUDITS_URI = Uri.parse("content://" + AUTHORITY + "/step-audits");
     public static final Uri STEP_REVIEWS_URI = Uri.parse("content://" + AUTHORITY + "/step-reviews");
     public static final Uri STEP_REPAIRED_URI = Uri.parse("content://" + AUTHORITY + "/step-repaired");
@@ -119,12 +120,18 @@ public final class HealthQueueProvider extends ContentProvider {
                                   String[] selectionArgs, String sortOrder) {
         requireCaller();
         requireUnlocked();
-        boolean history = recordsUri(uri);
+        boolean ecg = ECG_URI.equals(uri);
+        boolean history = !ecg && recordsUri(uri);
         if (sortOrder != null || projection != null && !java.util.Arrays.equals(projection, COLUMNS)) {
             throw new IllegalArgumentException("UNSUPPORTED_HEALTH_PROJECTION");
         }
         Cursor cursor;
-        if (history) {
+        if (ecg) {
+            if (!"account=?".equals(selection) || selectionArgs == null || selectionArgs.length != 1) {
+                throw new IllegalArgumentException("HEALTH_ACCOUNT_SELECTION_REQUIRED");
+            }
+            cursor = store.pendingEcg(selectionArgs[0]);
+        } else if (history) {
             if (!"account=? AND deviceId=? AND kind=? AND startMs<? AND endMs>?".equals(selection)
                     || selectionArgs == null || selectionArgs.length != 5) {
                 throw new IllegalArgumentException("HEALTH_RECORD_SELECTION_REQUIRED");
@@ -144,7 +151,8 @@ public final class HealthQueueProvider extends ContentProvider {
             }
             cursor = store.pending(selectionArgs[0]);
         }
-        cursor.setNotificationUri(getContext().getContentResolver(), history ? RECORDS_URI : URI);
+        cursor.setNotificationUri(getContext().getContentResolver(),
+                ecg ? ECG_URI : history ? RECORDS_URI : URI);
         return cursor;
     }
 
@@ -245,6 +253,28 @@ public final class HealthQueueProvider extends ContentProvider {
                         extras == null ? null : extras.getStringArray("recordIds"),
                         extras == null ? null : extras.getIntArray("revisions"),
                         store::acknowledgeBatch, this::notifyRecordsChanged);
+                Bundle result = status("HEALTH_ACKNOWLEDGED");
+                result.putInt("acknowledged", removed);
+                return result;
+            }
+            case "ackEcg": {
+                if (self) throw new SecurityException("OHEALTH_CALLER_REQUIRED");
+                if (extras == null || !extras.keySet().equals(java.util.Set.of("account", "recordId", "revision"))) {
+                    throw new IllegalArgumentException("HEALTH_RECEIPT_REQUIRED");
+                }
+                int removed = store.acknowledgeEcg(extras.getString("account"),
+                        extras.getString("recordId"), extras.getInt("revision", 0));
+                if (removed != 0) notifyEcgChanged();
+                Bundle result = status("HEALTH_ACKNOWLEDGED");
+                result.putInt("acknowledged", removed);
+                return result;
+            }
+            case "ackEcgBatch": {
+                int removed = Operations.handleAckBatch(self, extras == null ? null : extras.keySet(),
+                        extras == null ? null : extras.getString("account"),
+                        extras == null ? null : extras.getStringArray("recordIds"),
+                        extras == null ? null : extras.getIntArray("revisions"),
+                        store::acknowledgeEcgBatch, this::notifyEcgChanged);
                 Bundle result = status("HEALTH_ACKNOWLEDGED");
                 result.putInt("acknowledged", removed);
                 return result;
@@ -383,6 +413,11 @@ public final class HealthQueueProvider extends ContentProvider {
     private void notifyRecordsChanged() {
         getContext().getContentResolver().notifyChange(URI, null);
         getContext().getContentResolver().notifyChange(RECORDS_URI, null);
+        getContext().getContentResolver().notifyChange(ECG_URI, null);
+    }
+
+    private void notifyEcgChanged() {
+        getContext().getContentResolver().notifyChange(ECG_URI, null);
     }
 
     private Bundle status(String code) {

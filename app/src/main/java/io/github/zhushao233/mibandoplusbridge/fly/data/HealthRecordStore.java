@@ -19,7 +19,13 @@ import org.json.JSONObject;
 /** CE measurement history, revision ledger, bounded outbox and durable archive ownership. */
 public final class HealthRecordStore extends SQLiteOpenHelper {
     public static final int PAGE_SIZE = 200;
-    static final int SCHEMA_VERSION = 3;
+    public static final int ECG_PAGE_SIZE = 8;
+    static final int SCHEMA_VERSION = 4;
+    static final String ECG_OUTBOX_DDL =
+            "CREATE TABLE ecg_outbox (account_hash TEXT NOT NULL, record_id TEXT NOT NULL, "
+            + "revision INTEGER NOT NULL, device_id TEXT NOT NULL, start_ms INTEGER NOT NULL, "
+            + "end_ms INTEGER NOT NULL, payload TEXT NOT NULL, byte_size INTEGER NOT NULL, "
+            + "PRIMARY KEY(account_hash, record_id))";
     static final String INDEX_MEASUREMENTS_PAGE =
             "CREATE INDEX IF NOT EXISTS measurements_page ON measurements("
             + "account_hash, device_id, kind, record_id, start_ms, end_ms)";
@@ -71,6 +77,7 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE binding (id INTEGER PRIMARY KEY CHECK(id=1), account_hash TEXT NOT NULL, paused INTEGER NOT NULL)");
         createOutbox(db);
+        db.execSQL(ECG_OUTBOX_DDL);
         db.execSQL("CREATE TABLE revisions (account_hash TEXT NOT NULL, record_id TEXT NOT NULL, "
                 + "device_id TEXT NOT NULL, last_fingerprint TEXT NOT NULL, last_revision INTEGER NOT NULL, "
                 + "PRIMARY KEY(account_hash, record_id))");
@@ -111,6 +118,9 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
         }
         if (oldVersion < 3 && newVersion >= 3) {
             createMeasurementPageIndexes(db);
+        }
+        if (oldVersion < 4 && newVersion >= 4) {
+            db.execSQL(ECG_OUTBOX_DDL);
         }
     }
 
@@ -184,6 +194,10 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
                         + "SELECT 1 FROM records existing WHERE existing.account_hash=? "
                         + "AND existing.record_id=records.record_id)", new Object[]{hash, hash});
                 db.update("records", owner, "account_hash IS NULL OR account_hash!=?", new String[]{hash});
+                db.execSQL("DELETE FROM ecg_outbox WHERE account_hash!=? AND EXISTS ("
+                        + "SELECT 1 FROM ecg_outbox existing WHERE existing.account_hash=? "
+                        + "AND existing.record_id=ecg_outbox.record_id)", new Object[]{hash, hash});
+                db.update("ecg_outbox", owner, "account_hash IS NULL OR account_hash!=?", new String[]{hash});
                 db.setTransactionSuccessful();
             } finally {
                 db.endTransaction();
@@ -507,6 +521,154 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
                 }
                 int removed = db.delete("records", "account_hash=? AND record_id=? AND revision=?",
                         new String[]{hash, recordId, Integer.toString(revision)});
+                db.setTransactionSuccessful();
+                return removed;
+            } finally {
+                db.endTransaction();
+            }
+        }
+    }
+
+    /** Queue one normalized ECG for the OPPO Health table 1012 importer. */
+    public EnqueueResult enqueueEcg(String recordId, String deviceId, String fingerprint,
+            String payload) {
+        if (recordId == null || recordId.isBlank() || recordId.length() > 256
+                || deviceId == null || deviceId.isBlank() || deviceId.length() > 128
+                || fingerprint == null || !fingerprint.matches("[0-9a-f]{64}")
+                || payload == null || payload.length() > 512 * 1024) {
+            throw new IllegalArgumentException("INVALID_ECG_QUEUE_RECORD");
+        }
+        EcgPayload parsed;
+        try {
+            parsed = EcgPayload.fromJson(new JSONObject(payload));
+        } catch (JSONException malformed) {
+            throw new IllegalArgumentException("INVALID_ECG_PAYLOAD", malformed);
+        }
+        if (!recordId.equals(parsed.recordId) || !deviceId.equals(parsed.deviceId)) {
+            throw new IllegalArgumentException("ECG_QUEUE_IDENTITY_MISMATCH");
+        }
+        int size = payload.getBytes(StandardCharsets.UTF_8).length;
+        synchronized (WRITE_LOCK) {
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+            try {
+                String account = requireConfirmedAccount(db);
+                int revision = 1;
+                try (Cursor current = db.rawQuery("SELECT device_id, last_fingerprint, last_revision "
+                        + "FROM revisions WHERE account_hash=? AND record_id=?",
+                        new String[]{account, recordId})) {
+                    if (current.moveToFirst()) {
+                        if (!deviceId.equals(current.getString(0))) {
+                            throw new IllegalStateException("HEALTH_RECORD_IDENTITY_CONFLICT");
+                        }
+                        if (fingerprint.equals(current.getString(1))) {
+                            return new EnqueueResult(current.getInt(2), false);
+                        }
+                        if (current.getInt(2) == Integer.MAX_VALUE) {
+                            throw new IllegalStateException("HEALTH_REVISION_EXHAUSTED");
+                        }
+                        revision = current.getInt(2) + 1;
+                    }
+                }
+                // Delete inside the transaction before checking capacity. Replacing one ECG must
+                // not count its previous revision against the new row.
+                db.delete("ecg_outbox", "account_hash=? AND record_id=?",
+                        new String[]{account, recordId});
+                try (Cursor totals = db.rawQuery(
+                        "SELECT COUNT(*), COALESCE(SUM(byte_size), 0) FROM ecg_outbox", null)) {
+                    totals.moveToFirst();
+                    if (totals.getInt(0) >= MAX_RECORDS
+                            || totals.getLong(1) + size > MAX_BYTES) {
+                        throw new IllegalStateException("HEALTH_OUTBOX_FULL");
+                    }
+                }
+                ContentValues row = new ContentValues(8);
+                row.put("account_hash", account);
+                row.put("record_id", recordId);
+                row.put("revision", revision);
+                row.put("device_id", deviceId);
+                row.put("start_ms", parsed.startMs);
+                row.put("end_ms", parsed.endMs);
+                row.put("payload", payload);
+                row.put("byte_size", size);
+                if (db.insertOrThrow("ecg_outbox", null, row) < 0) {
+                    throw new IllegalStateException("HEALTH_ECG_WRITE_FAILED");
+                }
+                ContentValues version = new ContentValues(5);
+                version.put("account_hash", account);
+                version.put("record_id", recordId);
+                version.put("device_id", deviceId);
+                version.put("last_fingerprint", fingerprint);
+                version.put("last_revision", revision);
+                if (db.insertWithOnConflict("revisions", null, version,
+                        SQLiteDatabase.CONFLICT_REPLACE) < 0) {
+                    throw new IllegalStateException("HEALTH_REVISION_WRITE_FAILED");
+                }
+                db.setTransactionSuccessful();
+                return new EnqueueResult(revision, true);
+            } finally {
+                db.endTransaction();
+            }
+        }
+    }
+
+    /** Last source fingerprint for a record in the confirmed account, used to skip unchanged ECGs. */
+    public String lastFingerprintForId(String recordId) {
+        validateReceipt(recordId, 1);
+        String account = requireConfirmedAccount(getReadableDatabase());
+        try (Cursor row = getReadableDatabase().rawQuery(
+                "SELECT last_fingerprint FROM revisions WHERE account_hash=? AND record_id=?",
+                new String[]{account, recordId})) {
+            return row.moveToFirst() ? row.getString(0) : null;
+        }
+    }
+
+    public Cursor pendingEcg(String account) {
+        requireConfirmedAccount(account);
+        return getReadableDatabase().rawQuery("SELECT record_id AS recordId, revision, payload AS record "
+                + "FROM ecg_outbox WHERE account_hash=? AND account_hash="
+                + "(SELECT account_hash FROM binding WHERE id=1 AND paused=0) "
+                + "ORDER BY rowid LIMIT " + ECG_PAGE_SIZE, new String[]{hashAccount(account)});
+    }
+
+    public int acknowledgeEcg(String account, String recordId, int revision) {
+        requireConfirmedAccount(account);
+        validateReceipt(recordId, revision);
+        synchronized (WRITE_LOCK) {
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+            try {
+                String hash = hashAccount(account);
+                if (!hash.equals(requireConfirmedAccount(db))) {
+                    throw new SecurityException("HEALTH_ACCOUNT_NOT_CONFIRMED");
+                }
+                int removed = db.delete("ecg_outbox",
+                        "account_hash=? AND record_id=? AND revision=?",
+                        new String[]{hash, recordId, Integer.toString(revision)});
+                db.setTransactionSuccessful();
+                return removed;
+            } finally {
+                db.endTransaction();
+            }
+        }
+    }
+
+    public int acknowledgeEcgBatch(String account, String[] recordIds, int[] revisions) {
+        requireConfirmedAccount(account);
+        validateReceiptBatch(recordIds, revisions);
+        if (recordIds.length == 0) return 0;
+        String hash = hashAccount(account);
+        synchronized (WRITE_LOCK) {
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+            try {
+                if (!hash.equals(requireConfirmedAccount(db))) {
+                    throw new SecurityException("HEALTH_ACCOUNT_NOT_CONFIRMED");
+                }
+                int removed = deleteReceiptBatch(hash, recordIds, revisions,
+                        (accountHash, recordId, revision) -> db.delete("ecg_outbox",
+                                "account_hash=? AND record_id=? AND revision=?",
+                                new String[]{accountHash, recordId, Integer.toString(revision)}));
                 db.setTransactionSuccessful();
                 return removed;
             } finally {
@@ -998,6 +1160,27 @@ public final class HealthRecordStore extends SQLiteOpenHelper {
         try (Cursor row = getReadableDatabase().rawQuery("SELECT 1 FROM files WHERE file_hash=?", new String[]{hash})) {
             return row.moveToFirst();
         }
+    }
+
+    /**
+     * Rejected archive files owned by the confirmed account and one physical device that may hold
+     * an ECG record. Other rejected types, such as sport files, never need to be read by the ECG
+     * importer. Oldest first.
+     */
+    List<String> unparsedArchiveHashes(String deviceId) {
+        if (deviceId == null || deviceId.isBlank() || deviceId.length() > 128) {
+            throw new IllegalArgumentException("INVALID_ARCHIVE_DEVICE");
+        }
+        String account = requireConfirmedAccount(getReadableDatabase());
+        List<String> hashes = new ArrayList<>();
+        try (Cursor rows = getReadableDatabase().rawQuery("SELECT file_hash FROM files "
+                + "WHERE account_hash=? AND device_id=? AND parse_status!='PARSED' "
+                + "AND (parse_status LIKE 'UNSUPPORTED_HISTORY_DT11_%' "
+                + "OR parse_status='UNSUPPORTED_HISTORY_ENCODING') "
+                + "ORDER BY captured_at_ms, file_hash", new String[]{account, deviceId})) {
+            while (rows.moveToNext()) hashes.add(rows.getString(0));
+        }
+        return hashes;
     }
 
     public boolean ownsDeviceArchive(String deviceId) {

@@ -34,7 +34,7 @@ public final class CopyStyleTest {
             "protocol/SportReportParser.java");
 
     /** Product copy that names the requested empty state verbatim. */
-    static final Set<String> ALLOWED = Set.of("还没有绑定手环");
+    static final Set<String> ALLOWED = Set.of("还没有绑定手环", "不确定");
 
     private static final Pattern LITERAL = Pattern.compile("\"((?:[^\"\\\\\\n]|\\\\.)*)\"");
     private static final Pattern CJK = Pattern.compile("[\\u4e00-\\u9fff]");

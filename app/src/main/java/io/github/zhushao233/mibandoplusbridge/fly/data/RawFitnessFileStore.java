@@ -26,6 +26,7 @@ public final class RawFitnessFileStore {
     private static volatile boolean sleepBreathMetricsCurrent;
     private static volatile boolean sportSummaryCurrent;
     private static volatile boolean restingHeartCurrent;
+    private static volatile boolean dailyRecordsCurrent;
     private final Context context;
     private final File directory;
 
@@ -342,6 +343,73 @@ public final class RawFitnessFileStore {
             }
         }
         return extended;
+    }
+
+    /** Replays daily v5/v6 records and v6 reports that older parsers archived as rejected. */
+    public int promoteRejectedDaily() {
+        if (dailyRecordsCurrent) return 0;
+        synchronized (FILE_LOCK) {
+            if (dailyRecordsCurrent) return 0;
+            SharedPreferences prefs = context.getSharedPreferences("oplusband-history", Context.MODE_PRIVATE);
+            if (prefs.getBoolean("daily-record-v6", false)) {
+                dailyRecordsCurrent = true;
+                return 0;
+            }
+            try {
+                int promoted = rewriteRejectedDaily();
+                if (!prefs.edit().putBoolean("daily-record-v6", true).commit()) {
+                    throw new IllegalStateException("DAILY_RECORD_MEMORY_FAILED");
+                }
+                dailyRecordsCurrent = true;
+                return promoted;
+            } catch (Exception ignored) {
+                // Identity, firmware or a file may be unready. The next replay tries again.
+                return 0;
+            }
+        }
+    }
+
+    private int rewriteRejectedDaily() throws Exception {
+        var state = LocalPrefs.open(context, "band-state");
+        String deviceId = state.getString("deviceId", "");
+        String identity = requireMatchingIdentity(context, deviceId);
+        String firmware = state.getString("verifiedFirmware", "");
+        if (firmware.isBlank()) throw new IllegalStateException("HISTORY_FIRMWARE_UNCONFIRMED");
+        BandHistoryParser parser = new BandHistoryParser(firmware, deviceId, identity);
+        File[] existing = directory.listFiles((parent, name) -> name.matches("[0-9a-f]{64}\\.dat"));
+        if (existing == null) return 0;
+        int promoted = 0;
+        try (HealthRecordStore store = new HealthRecordStore(context)) {
+            for (File file : existing) {
+                String hash = file.getName().substring(0, 64);
+                if (!store.isFileIndexed(hash)) continue;
+                byte[] bytes;
+                try {
+                    bytes = readFile(hash);
+                } catch (IllegalArgumentException invalid) {
+                    continue;
+                }
+                try {
+                    if (bytes.length <= 6) continue;
+                    int descriptor = bytes[6] & 0xff;
+                    int dailyType = (descriptor & 0x7f) >>> 2;
+                    int fileType = descriptor & 3;
+                    int version = bytes[5] & 0xff;
+                    boolean dailyRecord = dailyType == 0 && fileType == 0
+                            && (version == 5 || version == 6);
+                    boolean dailyReport = dailyType == 0 && fileType == 1 && version == 6;
+                    if (!dailyRecord && !dailyReport) continue;
+                    BandHistoryParser.FileResult result = parser.parseFile(bytes);
+                    if (!"PARSED".equals(result.parseStatus) || result.measurements.isEmpty()) continue;
+                    if (store.promoteRejectedFile(hash, result.measurements.size())) promoted++;
+                } catch (IllegalArgumentException invalid) {
+                    continue;
+                } finally {
+                    Arrays.fill(bytes, (byte) 0);
+                }
+            }
+        }
+        return promoted;
     }
 
     /** One pass over sport summaries rejected before this parser existed, and replays for cadence and track spikes. */

@@ -114,6 +114,10 @@ final class HealthReplay implements AutoCloseable {
         if (restingExtended > 0) {
             io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(context, "history resting heart extended " + restingExtended);
         }
+        int dailyReparsed = raw.promoteRejectedDaily();
+        if (dailyReparsed > 0) {
+            io.github.zhushao233.mibandoplusbridge.fly.data.SessionLog.line(context, "history daily reparsed " + dailyReparsed);
+        }
         var binding = new BindingStore(context).readIdentity();
         String identity = binding.did();
         if (identity.isBlank()) identity = binding.address().replace(":", "");

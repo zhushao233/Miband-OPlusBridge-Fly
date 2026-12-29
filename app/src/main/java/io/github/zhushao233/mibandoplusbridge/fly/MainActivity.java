@@ -68,6 +68,7 @@ import io.github.zhushao233.mibandoplusbridge.fly.protocol.SppDiagnosticClient;
 import io.github.zhushao233.mibandoplusbridge.fly.service.BandLiveService;
 import io.github.zhushao233.mibandoplusbridge.fly.service.HealthConnectPolicy;
 import io.github.zhushao233.mibandoplusbridge.fly.service.HealthConnectSync;
+import io.github.zhushao233.mibandoplusbridge.fly.service.WatchEcgSync;
 import io.github.zhushao233.mibandoplusbridge.fly.service.OwnershipController;
 import io.github.zhushao233.mibandoplusbridge.fly.ui.BetaExpiryUi;
 import io.github.zhushao233.mibandoplusbridge.fly.ui.BridgeScreen;
@@ -2483,6 +2484,7 @@ public final class MainActivity extends AppCompatActivity {
         }
         HealthConnectSync.requestIfDue(this, result -> refreshHealthConnectRows());
         refreshHealthConnectRows();
+        WatchEcgSync.requestIfDue(this);
         refreshPermissionRows();
         refreshSettingsRows();
         promptHostVersions();

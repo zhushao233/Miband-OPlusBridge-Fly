@@ -202,6 +202,38 @@ public final class BandHistoryParserTest {
         assertEquals(80, records.get(1).value.intValue());
     }
 
+    @Test public void versionSixIncrementalMinutesExposeHeartRates() throws Exception {
+        byte[] body = recordBodyV6(9, 5, 72, 74);
+        var result = parser().parseFile(file(6, 0, body));
+        assertEquals("PARSED", result.parseStatus);
+        var entries = result.measurements;
+        assertEquals(4, entries.size());
+        assertEquals("steps_interval", entries.get(0).kind);
+        assertEquals(9, entries.get(0).value.intValue());
+        assertEquals("heart_rate", entries.get(1).kind);
+        assertEquals(72, entries.get(1).value.intValue());
+        assertEquals("steps_interval", entries.get(2).kind);
+        assertEquals(5, entries.get(2).value.intValue());
+        assertEquals("heart_rate", entries.get(3).kind);
+        assertEquals(74, entries.get(3).value.intValue());
+        long firstMinute = START_SECONDS / 60 * 60_000L;
+        assertEquals(firstMinute, entries.get(0).startMs);
+        assertEquals(firstMinute + 60_000L, entries.get(2).startMs);
+        assertEquals("+05:30", entries.get(0).timezone);
+    }
+
+    @Test public void versionSixDailyReportCarriesItsRestingHeartRate() throws Exception {
+        var result = parser().parseFile(file(6, 1, reportBodyV6(2052, 58)));
+        assertEquals("PARSED", result.parseStatus);
+        var entries = result.measurements;
+        assertEquals(2, entries.size());
+        assertEquals("steps_day", entries.get(0).kind);
+        assertEquals(2052, entries.get(0).value.intValue());
+        assertEquals("heart_rate", entries.get(1).kind);
+        assertEquals("resting", entries.get(1).measurementMode);
+        assertEquals(58, entries.get(1).value.intValue());
+    }
+
     @Test public void todayStepsPreferTheDailyReportAndIgnoreOtherDays() throws Exception {
         long day = 1_000_000L;
         var minutes = List.of(
@@ -981,6 +1013,29 @@ public final class BandHistoryParserTest {
         byte[] data = new byte[5 + 53];
         data[1] = (byte) 0x80; // totalStepsValid, not "all values valid".
         put32(data, 5, steps);
+        return data;
+    }
+
+    private static byte[] recordBodyV6(int firstSteps, int secondSteps, int firstHr, int secondHr) {
+        byte[] data = new byte[1 + 7 + 2 * 19];
+        // v6: v4/v5 fields shifted up eight bits, the v5 floors bit, and two trailing
+        // fields added in the extra validity byte.
+        for (int bit : new int[] {55, 52, 51, 47, 43, 39, 38, 35, 31, 27, 23, 19, 15, 11, 7, 3}) {
+            data[1 + (55 - bit) / 8] |= (byte) (1 << (bit % 8));
+        }
+        put16(data, 8, firstSteps);
+        put16(data, 27, secondSteps);
+        data[14] = (byte) firstHr;
+        data[33] = (byte) secondHr;
+        return data;
+    }
+
+    private static byte[] reportBodyV6(int steps, int resting) {
+        byte[] data = new byte[1 + 5 + 4 + 1];
+        data[1 + (39 - 39) / 8] |= (byte) (1 << (39 % 8)); // totalStepsValid
+        data[1 + (39 - 36) / 8] |= (byte) (1 << (36 % 8)); // restingHeartRateValid
+        put32(data, 6, steps);
+        data[10] = (byte) resting;
         return data;
     }
 

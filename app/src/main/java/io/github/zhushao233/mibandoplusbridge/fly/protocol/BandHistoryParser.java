@@ -177,10 +177,12 @@ public final class BandHistoryParser {
             List<Measurement> measurements;
             if ((descriptor & 0x80) != 0) {
                 measurements = List.of(sportMeasurement(bytes, timezone));
-            } else if (dailyType == 0 && fileType == 0 && version >= 1 && version <= 4) {
+            } else if (dailyType == 0 && fileType == 0 && version >= 1 && version <= 6) {
                 measurements = decodeRecords(bytes, u32(bytes, 0), timezone, version);
             } else if (dailyType == 0 && fileType == 1 && (version == 4 || version == 5)) {
                 measurements = decodeReport(bytes, version, u32(bytes, 0), offsetSeconds, timezone);
+            } else if (dailyType == 0 && fileType == 1 && version == 6) {
+                measurements = decodeReportV6(bytes, u32(bytes, 0), offsetSeconds, timezone);
             } else if (dailyType == 6 && fileType == 0 && version == 2) {
                 measurements = decodeManual(bytes, timezone);
             } else if (dailyType == 8 && (fileType == 0 || fileType == 1) && version == 4) {
@@ -216,7 +218,9 @@ public final class BandHistoryParser {
     }
 
     private List<Measurement> decodeRecords(byte[] bytes, long seconds, String timezone, int version) {
-        int headerBytes = version < 3 ? 4 : version == 3 ? 5 : 6;
+        // Daily records grew by one validity byte in v6. Older fields keep their order
+        // and only move up by eight bits; two additional fields follow the v5 floors field.
+        int headerBytes = version < 3 ? 4 : version == 3 ? 5 : version <= 5 ? 6 : 7;
         Cursor cursor = new Cursor(bytes, 8);
         long validity = cursor.flags(headerBytes);
         int base = headerBytes * 8 - 1;
@@ -244,6 +248,13 @@ public final class BandHistoryParser {
                 if (flag(validity, base - 36)) cursor.skip(2);
                 if (flag(validity, base - 40)) cursor.skip(2);
             }
+            if (version >= 5) {
+                if (flag(validity, base - 44)) cursor.skip(1);
+            }
+            if (version >= 6) {
+                if (flag(validity, base - 48)) cursor.skip(1);
+                if (flag(validity, base - 52)) cursor.skip(1);
+            }
             if (flag(validity, base) && flag(validity, base - 3)) {
                 records.add(measurement("steps_interval", minute, minute + MINUTE_MS,
                         steps & 0x3fff, timezone, "continuous", false, minuteCalories, minuteDistance, null));
@@ -257,6 +268,44 @@ public final class BandHistoryParser {
             }
         }
         if (cursor.remaining() > 0) throw new SemanticException("INVALID_ACTIVITY_RECORD_COUNT");
+        return records;
+    }
+
+    /**
+     * Daily report v6 has a five-byte validity map and the v5 field order, with training-load
+     * fields appended. Only the daily total and resting heart rate are imported.
+     */
+    private List<Measurement> decodeReportV6(byte[] bytes, long seconds, int offsetSeconds,
+            String timezone) {
+        final int[] sizes = {4, 2, 1, 1, 1, 4, 1, 4, 1, 1, 1, 1, 3, 2, 2, 1, 1, 4, 1, 4,
+                1, 2, 2, 1, 1, 1, 1, 2, 1, 1, 2, 2, 2, 2};
+        Cursor cursor = new Cursor(bytes, 8);
+        long validity = cursor.flags(5);
+        long day = Math.floorDiv(seconds + offsetSeconds, 86_400L) * DAY_MS - offsetSeconds * 1000L;
+        long steps = -1;
+        int calories = -1;
+        int moveAbout = 0;
+        int resting = -1;
+        boolean stepsValid = flag(validity, 39);
+        boolean restingValid = flag(validity, 36);
+        for (int index = 0; index < sizes.length; index++) {
+            if (!flag(validity, 39 - index)) continue;
+            if (index == 0) steps = cursor.unsigned32();
+            else if (index == 1) calories = cursor.uint(2);
+            else if (index == 3) resting = cursor.uint(1);
+            else if (index == 12) moveAbout = Integer.bitCount(cursor.uint(3));
+            else cursor.skip(sizes[index]);
+        }
+        List<Measurement> records = new ArrayList<>(2);
+        if (stepsValid && steps >= 0 && steps <= 200_000L) {
+            records.add(measurement("steps_day", day, day + DAY_MS, steps,
+                    timezone, "continuous", false,
+                    calories >= 0 ? calories : null, null, moveAbout));
+        }
+        long at = day + DAY_MS / 2;
+        if (restingValid && resting >= 40 && resting <= 220) {
+            records.add(measurement("heart_rate", at, at + 1, resting, timezone, "resting", false));
+        }
         return records;
     }
 
