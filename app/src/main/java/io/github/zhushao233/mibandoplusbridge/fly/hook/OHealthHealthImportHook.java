@@ -14,6 +14,7 @@ import io.github.zhushao233.mibandoplusbridge.fly.hook.xposed.XC_MethodHook;
 import io.github.zhushao233.mibandoplusbridge.fly.hook.xposed.XposedBridge;
 import io.github.zhushao233.mibandoplusbridge.fly.hook.xposed.XposedHelpers;
 import io.github.zhushao233.mibandoplusbridge.fly.HostIdentity;
+import io.github.zhushao233.mibandoplusbridge.fly.data.EcgPayload;
 import io.github.zhushao233.mibandoplusbridge.fly.data.HealthRecord;
 import io.github.zhushao233.mibandoplusbridge.fly.data.HealthRecordStore;
 import io.github.zhushao233.mibandoplusbridge.fly.integration.DeviceCardProvider;
@@ -78,6 +79,8 @@ public final class OHealthHealthImportHook {
     private long retryAfter;
     private boolean stressZerosCleared;
     private String lastFailure;
+    private OHealthEcgModel ecgModel;
+    private boolean ecgContractUnavailable;
     private final Runnable work = this::runScheduled;
 
     private OHealthHealthImportHook(Context context, HostContract host, OHealthSleepWriter sleep,
@@ -229,6 +232,12 @@ public final class OHealthHealthImportHook {
                 new ContentObserver(null) {
                     @Override public void onChange(boolean selfChange) {
                         if (trigger.onProviderChange(true, SystemClock.elapsedRealtime())) worker.post(work);
+                    }
+                });
+        HookRuntime.observe(context.getContentResolver(), HealthQueueProvider.ECG_URI, false,
+                new ContentObserver(null) {
+                    @Override public void onChange(boolean selfChange) {
+                        request();
                     }
                 });
         HookRuntime.observe(context.getContentResolver(), DeviceCardProvider.URI, false,
@@ -1236,7 +1245,9 @@ public final class OHealthHealthImportHook {
         boolean retrySoon = false;
         try {
             ensureAccount();
-            if (!usableAccount(host.account())) {
+            String account = host.account();
+            Object api = host.api();
+            if (!usableAccount(account)) {
                 retryScheduled = scheduleRetry(5_000);
                 return;
             }
@@ -1262,6 +1273,16 @@ public final class OHealthHealthImportHook {
                 }
             }
             drain();
+            if (api != null) {
+                try {
+                    importEcg(account, api, accountEpoch.get());
+                } catch (SecurityException paused) {
+                    throw paused;
+                } catch (Exception | LinkageError ecgFailure) {
+                    retrySoon |= transientImport(ecgFailure);
+                    logImportFailure(ecgFailure);
+                }
+            }
             if (steps != null) steps.write(context);
             publishCard();
             if (sports != null) sports.write(context);
@@ -1371,7 +1392,10 @@ public final class OHealthHealthImportHook {
                 || "SLEEP_IMPORT_NOT_READY".equals(reason)
                 || "IMPORT_READ_FAILED_100015".equals(reason)
                 || "IMPORT_READ_FAILED_100003".equals(reason)
-                || "SLEEP_IMPORT_RETRY".equals(reason);
+                || "SLEEP_IMPORT_RETRY".equals(reason)
+                || "ECG_READBACK_UNCONFIRMED".equals(reason)
+                || "ECG_ACK_UNCONFIRMED".equals(reason)
+                || "IMPORT_INSERT_UNCONFIRMED".equals(reason);
     }
 
     private static Throwable unwrap(Throwable failure) {
@@ -1553,6 +1577,84 @@ public final class OHealthHealthImportHook {
     interface ReceiptTransport {
         int ackBatch(String account, String[] recordIds, int[] revisions) throws Exception;
         int ackSingle(String account, String recordId, int revision) throws Exception;
+    }
+
+    private OHealthEcgModel ecgModel() {
+        if (ecgModel != null) return ecgModel;
+        if (ecgContractUnavailable) return null;
+        try {
+            ecgModel = new OHealthEcgModel(loader);
+            return ecgModel;
+        } catch (ReflectiveOperationException | LinkageError unsupported) {
+            ecgContractUnavailable = true;
+            HookRuntime.log("OHEALTH_ECG_CONTRACT_UNAVAILABLE");
+            return null;
+        }
+    }
+
+    private record EcgQueueItem(String recordId, int revision, EcgPayload payload) { }
+
+    private List<EcgQueueItem> pendingEcg(String account) throws Exception {
+        List<EcgQueueItem> page = new ArrayList<>();
+        try (Cursor cursor = context.getContentResolver().query(HealthQueueProvider.ECG_URI,
+                COLUMNS, "account=?", new String[]{account}, null)) {
+            if (cursor == null) throw new IllegalStateException("IMPORT_ECG_QUEUE_UNAVAILABLE");
+            while (cursor.moveToNext()) {
+                String recordId = cursor.getString(0);
+                int revision = cursor.getInt(1);
+                String payload = cursor.getString(2);
+                if (recordId == null || payload == null) {
+                    throw new IllegalStateException("IMPORT_ECG_QUEUE_INVALID");
+                }
+                page.add(new EcgQueueItem(recordId, revision,
+                        EcgPayload.fromJson(new JSONObject(payload))));
+            }
+        }
+        return page;
+    }
+
+    private void importEcg(String account, Object api, long epoch) throws Exception {
+        OHealthEcgModel model = ecgModel();
+        if (model == null) return;
+        while (true) {
+            requireAccount(account, epoch);
+            List<EcgQueueItem> page = pendingEcg(account);
+            if (page.isEmpty()) return;
+            int acknowledged = 0;
+            int inserted = 0;
+            for (EcgQueueItem item : page) {
+                requireAccount(account, epoch);
+                String device = OHealthDeviceHook.healthId(item.payload().deviceId);
+                List<?> rows = host.readEcgRows(api, account, device,
+                        item.payload().startMs - 1, item.payload().endMs + 1);
+                boolean present = model.contains(rows, item.payload());
+                if (!present) {
+                    Object record = model.create(account, item.payload(), device);
+                    host.insert(api, host.insertOption(OHealthEcgModel.TABLE, List.of(record)));
+                    host.syncCloud(api, OHealthEcgModel.TABLE);
+                    rows = host.readEcgRows(api, account, device,
+                            item.payload().startMs - 1, item.payload().endMs + 1);
+                    present = model.contains(rows, item.payload());
+                    if (!present) throw new IllegalStateException("ECG_READBACK_UNCONFIRMED");
+                    inserted++;
+                }
+                requireAccount(account, epoch);
+                if (acknowledgeEcg(account, item.recordId(), item.revision())) acknowledged++;
+            }
+            HookRuntime.log("OHEALTH_ECG_PAGE acknowledged=" + acknowledged
+                    + " records=" + page.size() + " inserted=" + inserted);
+            if (acknowledged == 0) throw new IllegalStateException("ECG_ACK_UNCONFIRMED");
+        }
+    }
+
+    private boolean acknowledgeEcg(String account, String recordId, int revision) {
+        Bundle receipt = new Bundle();
+        receipt.putString("account", account);
+        receipt.putString("recordId", recordId);
+        receipt.putInt("revision", revision);
+        Bundle result = context.getContentResolver().call(HealthQueueProvider.ECG_URI,
+                "ackEcg", null, receipt);
+        return result != null && result.getInt("acknowledged", 0) == 1;
     }
 
     static int acknowledgeRecords(String account, List<HealthRecord> records,
@@ -2198,6 +2300,26 @@ public final class OHealthHealthImportHook {
             if (!(value instanceof List<?> rows)) throw new IllegalStateException("IMPORT_READ_PAYLOAD");
             return rows;
         }
+
+        List<?> readEcgRows(Object api, String account, String device, long start, long end)
+                throws Exception {
+            Object option = readConstructor.newInstance();
+            readAccount.invoke(option, account);
+            readStart.invoke(option, Math.max(0, start));
+            readEnd.invoke(option, end);
+            readTable.invoke(option, OHealthEcgModel.TABLE);
+            if (device != null && !device.isBlank()) readDevice.invoke(option, device);
+            readType.invoke(option, -1);
+            Object bean = awaitRead(read.invoke(api, option));
+            if (!beanClass.isInstance(bean)) throw new IllegalStateException("IMPORT_READ_BEAN_TYPE");
+            int code = (Integer) errorCode.invoke(bean);
+            if (code == 101005) return List.of();
+            if (code != 0) throw new IllegalStateException("IMPORT_READ_FAILED_" + code);
+            Object value = payload.invoke(bean);
+            if (!(value instanceof List<?> rows)) throw new IllegalStateException("IMPORT_READ_PAYLOAD");
+            return rows;
+        }
+
         /** Walk-mode read. A home-mode read uses the sportMode overload and leaves this method as it is. */
         List<?> readStepDays(Object api, String account, long start, long end) throws Exception {
             return readStepDays(api, account, start, end, OHealthStepWriter.MINUTE_MODE);

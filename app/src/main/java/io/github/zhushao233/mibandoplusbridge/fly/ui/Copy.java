@@ -339,6 +339,18 @@ public final class Copy {
                     + "关闭「Health Connect 中枢」后会停止后续镜像，已写入的记录仍保留。";
     public static final String HEALTH_CONNECT_OFFICIAL_TAKEOVER =
             "OPPO 健康已支持 Health Connect，本模块的 HC 中枢已停止自动写入；已写入记录保留。";
+    public static final String MI_ECG_TITLE = "手表心电同步";
+    public static final String MI_ECG_SECTION = "心电同步";
+    public static final String MI_ECG_SWITCH_SUMMARY =
+            "接收手表测量的心电，自动写入 OPPO 健康。";
+    public static final String MI_ECG_SYNC = "立即检查手表心电";
+    public static final String MI_ECG_NOTE =
+            "开启后，手表测量的心电会主动发送到已连接的主模块；OPPO 健康打开时继续写入，每条记录只写入一次。";
+    public static final String MI_ECG_DISABLED = "手表心电同步已关闭。";
+    public static final String MI_ECG_ENABLED = "手表心电同步已开启。";
+    public static final String MI_ECG_SYNCING = "正在检查手表心电…";
+    public static final String MI_ECG_SYNC_BUSY = "正在检查，请稍候。";
+    public static final String MI_ECG_SAVE_INTERRUPTED = "开关状态保存中断，再试一次即可。";
     public static final String BACK = "返回";
 
     public static String healthConnectSummary(boolean available, boolean enabled, boolean granted,
@@ -377,6 +389,39 @@ public final class Copy {
             case "HEALTH_CONNECT_DISABLED" -> HEALTH_CONNECT_DISABLED;
             case "HEALTH_CONNECT_OFFICIAL_TAKEOVER" -> HEALTH_CONNECT_OFFICIAL_TAKEOVER;
             default -> "本次同步中断，点「立即同步」再试。";
+        };
+    }
+
+    public static String miEcgSummary(boolean enabled, boolean running, long lastSuccessMs,
+            int lastCount, String error) {
+        if (!enabled) return MI_ECG_DISABLED;
+        if (running) return MI_ECG_SYNCING;
+        if (error != null && !error.isBlank()) return miEcgError(error);
+        if (lastSuccessMs > 0) {
+            String when = DateTimeFormatter.ofPattern("M月d日 HH:mm", Locale.CHINA)
+                    .withZone(ZoneId.systemDefault())
+                    .format(Instant.ofEpochMilli(lastSuccessMs));
+            return "已开启 · 上次接收 " + when
+                    + (lastCount > 0 ? " · " + lastCount + " 条" : "");
+        }
+        return "已开启 · 手表测量后会自动接收并写入 OPPO 健康。";
+    }
+
+    public static String miEcgResult(boolean ok, int records, String code) {
+        if (!ok) return miEcgError(code);
+        return records > 0
+                ? "已接收 " + records + " 条手表心电，OPPO 健康会继续写入。"
+                : "手表心电已是最新。";
+    }
+
+    public static String miEcgError(String code) {
+        return switch (code == null ? "" : code) {
+            case "BAND_ECG_USER_LOCKED" -> "解锁手机后再检查。";
+            case "BAND_ECG_NO_BINDING" -> "先完成绑定，才能接收手表心电。";
+            case "BAND_ECG_NO_ACCOUNT" -> "完成「添加到健康」后即可写入心电。";
+            case "BAND_ECG_BUSY" -> MI_ECG_SYNC_BUSY;
+            case "BAND_ECG_DISABLED" -> MI_ECG_DISABLED;
+            default -> "本次手表心电读取中断，再试一次。";
         };
     }
 

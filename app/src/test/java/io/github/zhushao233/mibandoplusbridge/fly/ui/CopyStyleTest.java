@@ -34,7 +34,7 @@ public final class CopyStyleTest {
             "protocol/SportReportParser.java");
 
     /** Product copy that names the requested empty state verbatim. */
-    static final Set<String> ALLOWED = Set.of("还没有绑定手环");
+    static final Set<String> ALLOWED = Set.of("还没有绑定手环", "不确定");
 
     private static final Pattern LITERAL = Pattern.compile("\"((?:[^\"\\\\\\n]|\\\\.)*)\"");
     private static final Pattern CJK = Pattern.compile("[\\u4e00-\\u9fff]");
@@ -136,6 +136,28 @@ public final class CopyStyleTest {
         samples.add(Copy.HEALTH_CONNECT_PRIVACY_CONTROL_TITLE);
         samples.add(Copy.HEALTH_CONNECT_PRIVACY_CONTROL);
         samples.add(Copy.HEALTH_CONNECT_OFFICIAL_TAKEOVER);
+        samples.add(Copy.MI_ECG_TITLE);
+        samples.add(Copy.MI_ECG_SECTION);
+        samples.add(Copy.MI_ECG_SWITCH_SUMMARY);
+        samples.add(Copy.MI_ECG_SYNC);
+        samples.add(Copy.MI_ECG_NOTE);
+        samples.add(Copy.MI_ECG_DISABLED);
+        samples.add(Copy.MI_ECG_ENABLED);
+        samples.add(Copy.MI_ECG_SYNCING);
+        samples.add(Copy.MI_ECG_SYNC_BUSY);
+        samples.add(Copy.MI_ECG_SAVE_INTERRUPTED);
+        samples.add(Copy.miEcgSummary(false, false, 0, 0, ""));
+        samples.add(Copy.miEcgSummary(true, true, 0, 0, ""));
+        samples.add(Copy.miEcgSummary(true, false, 0, 0, ""));
+        samples.add(Copy.miEcgSummary(true, false, System.currentTimeMillis(), 0, ""));
+        samples.add(Copy.miEcgSummary(true, false, System.currentTimeMillis(), 2, ""));
+        samples.add(Copy.miEcgResult(true, 0, ""));
+        samples.add(Copy.miEcgResult(true, 2, ""));
+        samples.add(Copy.miEcgResult(false, 0, "BAND_ECG_READ_INTERRUPTED"));
+        for (String code : List.of("BAND_ECG_USER_LOCKED", "BAND_ECG_NO_BINDING",
+                "BAND_ECG_NO_ACCOUNT", "BAND_ECG_BUSY", "BAND_ECG_DISABLED", "X")) {
+            samples.add(Copy.miEcgError(code));
+        }
         samples.add(Copy.BACK);
         samples.add(Copy.healthConnectSummary(false, false, false, false, 0, 0, ""));
         samples.add(Copy.healthConnectSummary(true, false, false, false, 0, 0, ""));

@@ -12,8 +12,12 @@ import static org.junit.Assert.*;
 
 public final class HealthRecordStoreTest {
 
-    @Test public void schemaVersionIsThreeAndIndexDdlCoversPageAndDeviceSleepQueries() {
-        assertEquals(3, HealthRecordStore.SCHEMA_VERSION);
+    @Test public void schemaVersionIsFourAndIndexDdlCoversPageAndDeviceSleepQueries() {
+        assertEquals(4, HealthRecordStore.SCHEMA_VERSION);
+        assertEquals("CREATE TABLE ecg_outbox (account_hash TEXT NOT NULL, record_id TEXT NOT NULL, "
+                + "revision INTEGER NOT NULL, device_id TEXT NOT NULL, start_ms INTEGER NOT NULL, "
+                + "end_ms INTEGER NOT NULL, payload TEXT NOT NULL, byte_size INTEGER NOT NULL, "
+                + "PRIMARY KEY(account_hash, record_id))", HealthRecordStore.ECG_OUTBOX_DDL);
         assertEquals("CREATE INDEX IF NOT EXISTS measurements_page ON measurements("
                 + "account_hash, device_id, kind, record_id, start_ms, end_ms)",
                 HealthRecordStore.INDEX_MEASUREMENTS_PAGE);
@@ -119,6 +123,22 @@ public final class HealthRecordStoreTest {
                 HealthRecordStore.INDEX_MEASUREMENTS_DEVICE_SLEEP), steps);
     }
 
+    @Test public void upgradeV3ToV4CreatesTheEcgOutbox() {
+        List<String> sql = new ArrayList<>();
+        HealthRecordStore.runUpgrade(3, 4, () -> {}, sql::add);
+        assertEquals(List.of(HealthRecordStore.ECG_OUTBOX_DDL), sql);
+    }
+
+    @Test public void upgradeV1ToV4RunsV1MigrationIndexesThenEcgOutbox() {
+        List<String> steps = new ArrayList<>();
+        HealthRecordStore.runUpgrade(1, 4, () -> steps.add("v1->v2"), steps::add);
+        assertEquals(List.of(
+                "v1->v2",
+                HealthRecordStore.INDEX_MEASUREMENTS_PAGE,
+                HealthRecordStore.INDEX_MEASUREMENTS_DEVICE_SLEEP,
+                HealthRecordStore.ECG_OUTBOX_DDL), steps);
+    }
+
     @Test public void upgradeV1ToV2RunsOnlyV1Migration() {
         List<String> steps = new ArrayList<>();
         HealthRecordStore.runUpgrade(1, 2, () -> steps.add("v1->v2"), steps::add);
@@ -126,7 +146,7 @@ public final class HealthRecordStoreTest {
     }
 
     @Test public void invalidUpgradeTransitionsThrow() {
-        for (int[] pair : new int[][]{{0, 3}, {3, 3}, {3, 2}, {2, 1}, {2, 4}, {1, 4}}) {
+        for (int[] pair : new int[][]{{0, 4}, {4, 4}, {4, 3}, {3, 2}, {2, 1}, {1, 0}, {5, 6}}) {
             IllegalStateException error = assertThrows(
                     "Transition " + pair[0] + "->" + pair[1],
                     IllegalStateException.class,

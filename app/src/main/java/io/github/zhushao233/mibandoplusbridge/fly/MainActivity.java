@@ -68,6 +68,7 @@ import io.github.zhushao233.mibandoplusbridge.fly.protocol.SppDiagnosticClient;
 import io.github.zhushao233.mibandoplusbridge.fly.service.BandLiveService;
 import io.github.zhushao233.mibandoplusbridge.fly.service.HealthConnectPolicy;
 import io.github.zhushao233.mibandoplusbridge.fly.service.HealthConnectSync;
+import io.github.zhushao233.mibandoplusbridge.fly.service.WatchEcgSync;
 import io.github.zhushao233.mibandoplusbridge.fly.service.OwnershipController;
 import io.github.zhushao233.mibandoplusbridge.fly.ui.BetaExpiryUi;
 import io.github.zhushao233.mibandoplusbridge.fly.ui.BridgeScreen;
@@ -212,6 +213,10 @@ public final class MainActivity extends AppCompatActivity {
     private TextView healthConnectStatus;
     private TextView healthConnectNote;
     private BridgeScreen.ActionRow healthConnectSyncButton;
+    private BridgeScreen.ToggleRow miEcgRow;
+    private TextView miEcgStatus;
+    private TextView miEcgNote;
+    private BridgeScreen.ActionRow miEcgSyncButton;
     private MiuixBasicView nearbyRow;
     private MiuixBasicView autoStartRow;
 
@@ -965,6 +970,7 @@ public final class MainActivity extends AppCompatActivity {
             });
         }
         buildHealthConnectExtension();
+        buildMiEcgExtension();
     }
 
     private void buildHealthConnectExtension() {
@@ -980,6 +986,54 @@ public final class MainActivity extends AppCompatActivity {
                 () -> syncHealthConnect(true));
         healthConnectNote = toolsPage.caption(extension, Copy.HEALTH_CONNECT_NOTE);
         refreshHealthConnectRows();
+    }
+
+    private void buildMiEcgExtension() {
+        toolsPage.heading(Copy.MI_ECG_SECTION);
+        LinearLayout extension = toolsPage.card();
+        miEcgRow = toolsPage.switchRow(extension, Copy.MI_ECG_TITLE, Copy.MI_ECG_SWITCH_SUMMARY);
+        miEcgRow.setChecked(WatchEcgSync.enabled(this));
+        miEcgRow.setOnStateChangeListener(checked -> {
+            if (!WatchEcgSync.setEnabled(this, checked)) {
+                showStatus(Copy.MI_ECG_SAVE_INTERRUPTED);
+                return false;
+            }
+            refreshMiEcgRows();
+            if (checked) syncMiEcg(false);
+            return true;
+        });
+        miEcgStatus = toolsPage.caption(extension, "");
+        miEcgSyncButton = toolsPage.outlined(extension, Copy.MI_ECG_SYNC, () -> syncMiEcg(true));
+        miEcgNote = toolsPage.caption(extension, Copy.MI_ECG_NOTE);
+        refreshMiEcgRows();
+    }
+
+    private void refreshMiEcgRows() {
+        if (miEcgRow == null) return;
+        boolean enabled = WatchEcgSync.enabled(this);
+        boolean running = WatchEcgSync.running();
+        miEcgRow.setChecked(enabled);
+        String summary = Copy.miEcgSummary(enabled, running, WatchEcgSync.lastSuccessMs(this),
+                WatchEcgSync.lastCount(this), WatchEcgSync.lastError(this));
+        miEcgStatus.setText(summary);
+        miEcgStatus.setVisibility(summary.isEmpty() ? View.GONE : View.VISIBLE);
+        boolean actionable = enabled && !running;
+        miEcgSyncButton.setEnabled(actionable);
+        miEcgSyncButton.setAlpha(actionable ? 1f : 0.45f);
+        if (screen != null) screen.notifyContentChanged();
+    }
+
+    private void syncMiEcg(boolean showResult) {
+        if (!WatchEcgSync.enabled(this)) {
+            showStatus(Copy.MI_ECG_DISABLED);
+            refreshMiEcgRows();
+            return;
+        }
+        WatchEcgSync.request(this, true, result -> {
+            refreshMiEcgRows();
+            if (showResult) showStatus(Copy.miEcgResult(result.ok(), result.records(), result.code()));
+        });
+        refreshMiEcgRows();
     }
 
     private void refreshTools() {
@@ -999,6 +1053,7 @@ public final class MainActivity extends AppCompatActivity {
             gpsRelayRow.setChecked(BandLiveService.gpsRelayEnabled(this) && hasPreciseLocation());
         }
         refreshHealthConnectRows();
+        refreshMiEcgRows();
         if (deviceDetailRow == null) return;
         if (screen != null) screen.notifyContentChanged();
         deviceDetailRow.setVisibility(new BandStateRepository(this).isRegistered()
@@ -2483,6 +2538,8 @@ public final class MainActivity extends AppCompatActivity {
         }
         HealthConnectSync.requestIfDue(this, result -> refreshHealthConnectRows());
         refreshHealthConnectRows();
+        WatchEcgSync.requestIfDue(this, result -> refreshMiEcgRows());
+        refreshMiEcgRows();
         refreshPermissionRows();
         refreshSettingsRows();
         promptHostVersions();

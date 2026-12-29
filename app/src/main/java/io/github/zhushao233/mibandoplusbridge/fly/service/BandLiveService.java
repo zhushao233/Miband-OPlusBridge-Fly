@@ -2358,7 +2358,12 @@ public final class BandLiveService extends Service {
                         requestSleepState(true);
                         });
                     }, fileId -> coordinator.execute(() -> {
-                        if (client == active && !stopRequested && historySync != null) historySync.saved(fileId);
+                        if (client != active || stopRequested) return;
+                        if (fileId != null && fileId.length > 6
+                                && ((fileId[6] & 0x7f) >>> 2) == 11) {
+                            WatchEcgSync.onFileReceived(this);
+                        }
+                        if (historySync != null) historySync.saved(fileId);
                     }), command -> {
                         if (command.getType() == 8) {
                             byte[] raw = command.toByteArray();
@@ -2602,6 +2607,7 @@ public final class BandLiveService extends Service {
         getContentResolver().notifyChange(io.github.zhushao233.mibandoplusbridge.fly.integration.DeviceCardProvider.URI, null);
         if ("HEALTH_LOCAL_RECORDS_READY".equals(status)) {
             HealthConnectSync.requestIfDue(this);
+            WatchEcgSync.requestIfDue(this);
             coordinator.execute(() -> {
                 if (stopRequested || commands == null) return;
                 try {
