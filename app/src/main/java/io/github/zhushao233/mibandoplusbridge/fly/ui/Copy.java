@@ -345,7 +345,8 @@ public final class Copy {
             "接收手表测量的心电，自动写入 OPPO 健康。";
     public static final String MI_ECG_SYNC = "立即检查手表心电";
     public static final String MI_ECG_NOTE =
-            "开启后，手表测量的心电会主动发送到已连接的主模块；OPPO 健康打开时继续写入，每条记录只写入一次。";
+            "开启后，手表测量的心电会主动发送到已连接的主模块；OPPO 健康打开时继续写入，每条记录只写入一次。"
+            + "仅适用于具备心电测量功能的手表；手环无此功能时保持为空。";
     public static final String MI_ECG_DISABLED = "手表心电同步已关闭。";
     public static final String MI_ECG_ENABLED = "手表心电同步已开启。";
     public static final String MI_ECG_SYNCING = "正在检查手表心电…";
