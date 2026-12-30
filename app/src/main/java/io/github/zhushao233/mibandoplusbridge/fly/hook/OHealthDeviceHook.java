@@ -35,7 +35,8 @@ public final class OHealthDeviceHook {
     private static final String[] ROW_CANDIDATES = { WEARABLE, "dr.c", "sn.a", "sn.c", "ln.c" };
     private static final String[] DEVICE_EVENT_CANDIDATES = {
             "com.heytap.health.device.flexadapter.refresh.EventType", "lq.e", "an.e", "tm.e" };
-    private static final String[] DEVICE_IMAGE_BEAN_CANDIDATES = { "jz.a0", "zv.a0", "sv.z" };
+    private static final String[] DEVICE_IMAGE_BEAN_CANDIDATES = {
+            "jz.a0", "zv.a0", "sv.y", "sv.z" };
     private static final String[] DM_HEYTAP_CANDIDATES = {
             "com.heytap.health.devicemanager.client.DMHeytap", "et.n", "up.n", "np.k" };
     private static final String[] ROW_BIND_BASES = { "lr.b", "lr.c", "lr.a", "gr.c", "tn.b" };
@@ -558,11 +559,11 @@ public final class OHealthDeviceHook {
         attempt("OHEALTH_DEVICE_IMAGE_RENDER_UNAVAILABLE", () -> hookWatchRender(loader));
     }
 
-    /** 6.11.7+ hands the page a {@code jz.a0}: {@code a} 3D flag, {@code b} 2D url, {@code d} 3D file. */
+    /** 6.11.7+ hands the page an image bean: {@code a} 3D flag, {@code b} 2D url, {@code d} 3D file. */
     private static void hookPageImage(ClassLoader loader) throws Exception {
         Class<?> model = XposedHelpers.findClass(
                 "com.heytap.health.linkage.ui.DeviceDetailsViewModel", loader);
-        Class<?> bean = firstClass(loader, DEVICE_IMAGE_BEAN_CANDIDATES);
+        Class<?> bean = findDeviceImageBean(loader, model);
         if (bean == null) throw new ClassNotFoundException("DeviceImageBean");
         int hooked = 0;
         for (Method method : model.getDeclaredMethods()) {
@@ -600,6 +601,43 @@ public final class OHealthDeviceHook {
             hooked++;
         }
         if (hooked == 0) throw new NoSuchMethodException("PAGE_IMAGE");
+    }
+
+    private static Class<?> findDeviceImageBean(ClassLoader loader, Class<?> model) {
+        List<Class<?>> present = new ArrayList<>();
+        for (String name : DEVICE_IMAGE_BEAN_CANDIDATES) {
+            try {
+                present.add(XposedHelpers.findClass(name, loader));
+            } catch (Throwable missing) { }
+        }
+        return selectDeviceImageBean(model, present.toArray(new Class<?>[0]));
+    }
+
+    /** 6.13.4 keeps {@code sv.z} as a watch-face row, so match the image bean by shape and setter. */
+    static Class<?> selectDeviceImageBean(Class<?> model, Class<?>... candidates) {
+        for (Class<?> candidate : candidates) {
+            if (candidate == null || !imageBeanShape(candidate)) continue;
+            for (Method method : model.getDeclaredMethods()) {
+                Class<?>[] params = method.getParameterTypes();
+                if (params.length == 1 && params[0] == candidate) return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static boolean imageBeanShape(Class<?> type) {
+        return hasField(type, "a", boolean.class)
+                && hasField(type, "b", String.class)
+                && hasField(type, "d", String.class)
+                && hasField(type, "e", String.class);
+    }
+
+    private static boolean hasField(Class<?> type, String name, Class<?> expected) {
+        try {
+            return type.getDeclaredField(name).getType() == expected;
+        } catch (Throwable missing) {
+            return false;
+        }
     }
 
     /** 6.11.7 binds the render through m(mac, model) and lays it out through f(boolean). */
