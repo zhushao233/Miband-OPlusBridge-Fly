@@ -10,7 +10,7 @@ public final class HostVersionNotice {
 
     public static final List<Expectation> EXPECTATIONS = List.of(
             new Expectation("OPPO 健康", HostIdentity.HEALTH_PACKAGE,
-                    "6.11.6、6.11.11、6.13.2 或 6.13.3"),
+                    "6.11.6、6.11.11、6.13.2、6.13.3 或 6.13.4"),
             new Expectation("设备空间", HostIdentity.DEVICES_PACKAGE, "17.4.10 或 17.25"),
             new Expectation("小米运动健康", HostIdentity.MI_PACKAGE, "3.59.1"));
 
@@ -25,10 +25,12 @@ public final class HostVersionNotice {
                     || versionCode == 6_094_000L || versionCode == 6_110_700L
                     || versionCode == 6_110_600L || versionCode == 6_111_100L
                     || versionCode == 6_130_200L || versionCode == 6_130_300L
+                    || versionCode == 6_130_400L
                     || name.startsWith("6.1.18") || name.startsWith("6.9.37")
                     || name.startsWith("6.9.40") || name.startsWith("6.11.6")
                     || name.startsWith("6.11.7") || name.startsWith("6.11.11")
-                    || name.startsWith("6.13.2") || name.startsWith("6.13.3");
+                    || name.startsWith("6.13.2") || name.startsWith("6.13.3")
+                    || name.startsWith("6.13.4");
             case HostIdentity.DEVICES_PACKAGE -> versionCode == 1_704_010L
                     || name.startsWith("17.4.") || name.startsWith("17.25");
             case HostIdentity.MI_PACKAGE -> versionCode == 359_001L || name.startsWith("3.59.1");
