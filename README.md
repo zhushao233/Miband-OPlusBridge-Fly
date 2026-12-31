@@ -1,5 +1,11 @@
 # 米系穿戴桥接·飞跃版
 
+[![Release](https://img.shields.io/github/v/release/zhushao233/Miband-OPlusBridge-Fly?style=flat-square&label=release)](https://github.com/zhushao233/Miband-OPlusBridge-Fly/releases)
+[![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue?style=flat-square)](LICENSE)
+[![Android](https://img.shields.io/badge/Android-16%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](#安装)
+[![LSPosed](https://img.shields.io/badge/LSPosed-API%20102-FF6B6B?style=flat-square)](https://github.com/JingMatrix/Vector)
+[![QQ Group](https://img.shields.io/badge/QQ%20group-338231878-12B7F5?style=flat-square&logo=tencentqq&logoColor=white)](https://qm.qq.com/q/gCWCvDEYZW)
+
 <img src="icon.png" width="96" alt="米系穿戴桥接·飞跃版">
 
 **Miband-OPlusBridge-Fly** 是 [Miband-OPlusBridge](https://github.com/MiaM1ku/Miband-OPlusBridge) 的独立分支，包名为
