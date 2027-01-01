@@ -10,6 +10,7 @@ import android.os.Bundle;
 import android.util.Log;
 import io.github.zhushao233.mibandoplusbridge.fly.HostIdentity;
 import io.github.zhushao233.mibandoplusbridge.fly.notify.CallPresentation;
+import io.github.zhushao233.mibandoplusbridge.fly.notify.NotifyWake;
 import io.github.zhushao233.mibandoplusbridge.fly.protocol.BandNotificationCommand;
 import io.github.zhushao233.mibandoplusbridge.fly.service.BandLiveService;
 import io.github.zhushao233.mibandoplusbridge.fly.service.HostKeepAlive;
@@ -40,6 +41,7 @@ public final class HostNotifyProvider extends ContentProvider {
         }
         long identity = Binder.clearCallingIdentity();
         try {
+            NotifyWake.hold(getContext());
             boolean removed = extras.getBoolean("removed", false);
             String pkg = extras.getString("pkg", "");
             String key = extras.getString("key", "");

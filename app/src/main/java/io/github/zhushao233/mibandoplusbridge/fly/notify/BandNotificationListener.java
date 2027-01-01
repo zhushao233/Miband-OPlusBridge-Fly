@@ -256,6 +256,7 @@ public final class BandNotificationListener extends NotificationListenerService 
         String appName = event.appName();
         SessionLog.line(this, "NOTIFY_POST pkg=" + item.getPackageName()
                 + " app=" + (appName.equals(item.getPackageName()) ? "package" : "label"));
+        NotifyWake.hold(this);
         relay.posted(event);
     }
 
